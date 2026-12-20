@@ -9,5 +9,7 @@ endif
 .PHONY: all
 all: $(TARGET)
 
-$(TARGET): NBADatabase.cpp
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++17 $(LDFLAGS) -o $@ $< $(LDLIBS)
+SOURCES := NBADatabase.cpp GameLogs.cpp
+
+$(TARGET): $(SOURCES) GameLogs.hpp
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++17 $(LDFLAGS) -o $@ $(SOURCES) $(LDLIBS)
