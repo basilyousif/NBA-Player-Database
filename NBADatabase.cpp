@@ -1,4 +1,5 @@
 #include "GameLogs.hpp"
+#include "RankCommand.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,9 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <map>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -314,23 +313,12 @@ int importGameLogs(const std::vector<std::string>& paths)
         return EXIT_FAILURE;
     }
 
-    struct SeasonCoverage {
-        std::set<std::string> gameIds;
-        std::size_t rows = 0;
-    };
-
     try {
         const auto games = nbadb::loadGameLogs(paths);
-        std::map<std::string, SeasonCoverage> coverage;
-        for (const auto& game : games) {
-            auto& season = coverage[game.season];
-            season.gameIds.insert(game.gameId);
-            ++season.rows;
-        }
         std::cout << "Imported " << games.size() << " player-game records.\n"
                      "Season\tGames\tPlayer-game rows\n";
-        for (const auto& [season, counts] : coverage) {
-            std::cout << season << '\t' << counts.gameIds.size() << '\t' << counts.rows << '\n';
+        for (const auto& coverage : nbadb::summarizeCoverage(games)) {
+            std::cout << coverage.season << '\t' << coverage.games << '\t' << coverage.rows << '\n';
         }
     } catch (const std::runtime_error& error) {
         std::cerr << error.what() << '\n';
@@ -346,9 +334,13 @@ int main(int argc, char* argv[])
     if (argc >= 2 && std::string_view(argv[1]) == "--import-game-logs") {
         return importGameLogs(std::vector<std::string>(argv + 2, argv + argc));
     }
+    if (argc >= 2 && std::string_view(argv[1]) == "--rank-players") {
+        return nbadb::runRankCommand(argc - 2, argv + 2);
+    }
     if (argc != 2) {
         std::cerr << "Usage: " << argv[0] << " <player-file>\n"
-                  << "       " << argv[0] << " --import-game-logs <csv-file> [<csv-file> ...]\n";
+                  << "       " << argv[0] << " --import-game-logs <csv-file> [<csv-file> ...]\n"
+                  << "       " << argv[0] << " --rank-players <csv-file> [<csv-file> ...] [options]\n";
         return EXIT_FAILURE;
     }
 
