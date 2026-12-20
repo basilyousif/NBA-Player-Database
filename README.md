@@ -1,6 +1,6 @@
 # NBAdb
 
-NBAdb is a C++17 command-line tool for looking up player records and ranking players from historical game logs. It includes a 30-bucket hash table for the player directory and a separate query engine for regular-season box scores.
+NBAdb is a C++17 command-line tool for looking up player records and querying historical game logs. It includes a 30-bucket hash table for the player directory and a separate query engine for regular-season box scores.
 
 ## Build and run
 
@@ -90,3 +90,33 @@ For the historical 25 PPG demo, convert the 2023–24 file as above and pass it 
 Filters combine before aggregation. NBAdb groups appearances by player ID, counts zero-point games, and computes each average using games that match the filters. It applies thresholds and sorts the values before rounding the displayed average. Equal values are ordered by player ID. The result table reports games, total, and average. Each selected season's input coverage is reported separately from the result table.
 
 Run `python tests/test_player_rankings.py` after building to check the ranking behavior with synthetic data.
+
+## Game logs, threshold counts, and comparisons
+
+These commands share the season, date, team, opponent, and venue filters used by rankings. Use `./NBADatabase.exe` in PowerShell.
+
+### List a player's games
+
+Choose a player by exact name or ID. `--last N` keeps the newest matching games after the filters are applied. Logs show newest games first. Repeat `--stat` to choose columns. The defaults are points, rebounds, and assists.
+
+```sh
+./NBADatabase --game-log tests/fixtures/player-game-logs.csv --player-id 9001 --season 2023-24 --venue home --last 2
+```
+
+### Count games at a threshold
+
+`--at-least N` counts matching appearances where the selected game-level stat meets or exceeds `N`. The table shows both the total matching games and the number that qualified. You can use `--player` or `--player-id` for one player, `--limit` to keep the top results, and `--min-games` to set a minimum number of matching appearances. Players with appearances can have a qualifying count of zero.
+
+```sh
+./NBADatabase --count-games tests/fixtures/player-game-logs.csv --season 2023-24 --stat pts --at-least 25 --limit 3
+```
+
+### Compare players side by side
+
+Select at least two distinct players by name or ID. Each column uses that player's own matching appearances. A player with zero matching games stays in the table with `N/A` for per-game averages. Repeat `--stat` to choose the stats. The defaults are points, rebounds, and assists.
+
+```sh
+./NBADatabase --compare-players tests/fixtures/player-game-logs.csv --player-id 9001 --player-id 9002 --season 2023-24 --stat pts --stat ast
+```
+
+Run `python tests/test_player_queries.py` after building to verify the filters and output with synthetic data.

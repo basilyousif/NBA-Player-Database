@@ -1,5 +1,5 @@
 #include "GameLogs.hpp"
-#include "RankCommand.hpp"
+#include "QueryCommand.hpp"
 
 #include <algorithm>
 #include <array>
@@ -331,16 +331,29 @@ int importGameLogs(const std::vector<std::string>& paths)
 
 int main(int argc, char* argv[])
 {
-    if (argc >= 2 && std::string_view(argv[1]) == "--import-game-logs") {
-        return importGameLogs(std::vector<std::string>(argv + 2, argv + argc));
-    }
-    if (argc >= 2 && std::string_view(argv[1]) == "--rank-players") {
-        return nbadb::runRankCommand(argc - 2, argv + 2);
+    if (argc >= 2) {
+        const std::string_view command(argv[1]);
+        if (command == "--import-game-logs") {
+            return importGameLogs(std::vector<std::string>(argv + 2, argv + argc));
+        }
+        if (command == "--rank-players") {
+            return nbadb::runQueryCommand(nbadb::QueryMode::ranking, argc - 2, argv + 2);
+        }
+        if (command == "--game-log") {
+            return nbadb::runQueryCommand(nbadb::QueryMode::gameLog, argc - 2, argv + 2);
+        }
+        if (command == "--count-games") {
+            return nbadb::runQueryCommand(nbadb::QueryMode::thresholdCount, argc - 2, argv + 2);
+        }
+        if (command == "--compare-players") {
+            return nbadb::runQueryCommand(nbadb::QueryMode::comparison, argc - 2, argv + 2);
+        }
     }
     if (argc != 2) {
         std::cerr << "Usage: " << argv[0] << " <player-file>\n"
                   << "       " << argv[0] << " --import-game-logs <csv-file> [<csv-file> ...]\n"
-                  << "       " << argv[0] << " --rank-players <csv-file> [<csv-file> ...] [options]\n";
+                  << "       " << argv[0] << " <query-command> <csv-file> [<csv-file> ...] [options]\n"
+                  << "Query commands: --rank-players, --game-log, --count-games, --compare-players\n";
         return EXIT_FAILURE;
     }
 
