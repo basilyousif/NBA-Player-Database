@@ -18,16 +18,17 @@
 
   <main class="frame">
     <section class="intro" aria-labelledby="page-title">
-      <div>
-        <p id="dataset-label" class="eyebrow">PLAYER STATS EXPLORER</p>
-        <h1 id="page-title">Search NBA<br>player stats<span>.</span></h1>
-        <p class="lede">Explore season leaders, look up individual games, or compare players side by side.</p>
+      <div class="hero">
+        <div class="hero-copy">
+          <p id="dataset-label" class="eyebrow">PLAYER STATS EXPLORER</p>
+          <h1 id="page-title">Search NBA<br>player stats<span>.</span></h1>
+          <p class="lede">Explore scoring leaders, look up individual games, or compare players side by side.</p>
+        </div>
       </div>
-      <aside class="coverage" aria-labelledby="coverage-title">
-        <h2 id="coverage-title">Dataset coverage</h2>
-        <p id="coverage-range" class="coverage-range">Loading seasons…</p>
+      <aside class="coverage" aria-label="Dataset coverage">
         <dl>
-          <div><dt>Games</dt><dd id="game-count">—</dd></div>
+          <div><dt>Seasons covered</dt><dd id="coverage-range">Loading…</dd></div>
+          <div><dt>Games in dataset</dt><dd id="game-count">—</dd></div>
           <div><dt>Player appearances</dt><dd id="row-count">—</dd></div>
         </dl>
         <p id="coverage-note" class="coverage-note" hidden></p>
@@ -38,6 +39,7 @@
       <form id="search-form">
         <label for="question">Ask about a season, player, or stat</label>
         <div class="search-bar">
+          <span class="search-icon" aria-hidden="true"></span>
           <input id="question" name="question" type="search" maxlength="400" required disabled
                  placeholder="Who averaged at least 25 PPG in 2023-24?" autocomplete="off">
           <button type="submit" id="submit" disabled>Search <span aria-hidden="true">→</span></button>

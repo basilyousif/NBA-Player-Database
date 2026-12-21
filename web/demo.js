@@ -50,7 +50,7 @@ function showCoverage(demo) {
   element('row-count').textContent = number.format(seasons.reduce((sum, season) => sum + season.rows, 0));
   element('data-source').hidden = !original;
   const partial = seasons.find(season => season.season === '2024-25' && season.games === 1223);
-  const note = original ? (partial ? '2024–25 coverage is partial · 1,223 games' : '') : 'Fictional players in the bundled fixture';
+  const note = original ? (partial ? '2024–25 is partial. The source snapshot is missing seven games.' : '') : 'Fictional players in the bundled fixture';
   element('coverage-note').textContent = note;
   element('coverage-note').hidden = !note;
 }
@@ -77,6 +77,7 @@ function showResult(data) {
 
   const columns = data.columns.map((key, index) => ({key, index})).filter(({key}) => !['player_id', 'game_id'].includes(key));
   const table = element('result-table');
+  table.dataset.intent = plan.intent;
   table.replaceChildren();
   const header = table.createTHead().insertRow();
   for (const {key} of columns) {
