@@ -120,3 +120,40 @@ Select at least two distinct players by name or ID. Each column uses that player
 ```
 
 Run `python tests/test_player_queries.py` after building to verify the filters and output with synthetic data.
+
+## Ask in plain English
+
+The Python command sends a question and the imported season windows to Gemini Helium, a model available on the Gemini API free tier. It validates the returned query and prints how the question was interpreted. The C++ executable reads the game logs and calculates the result locally. [Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium) · [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)
+
+Build NBAdb first. In PowerShell, set `GEMINI_API_KEY` for the current terminal using a masked prompt. Use a key from your free-tier AI Studio project. Keep the key out of source files and Git.
+
+```powershell
+$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'Gemini API key' -AsSecureString)).Password
+python -B scripts/ask_nbadb.py --data data/local/2023-24.csv 'Which players averaged at least 25 points per game in 2023-24?'
+```
+
+Repeat `--data` to search several season files. Supported questions include player rankings, game logs, threshold counts, and comparisons. Short names such as `Jokic` can resolve to a unique player in the local data. If several players share a name, the command asks for clarification. It also identifies requests outside the supplied seasons or supported box-score stats.
+
+### Run the same engine without Gemini
+
+Use the direct C++ commands above or save a structured query in a local JSON file. This example runs against the bundled fixture.
+
+```json
+{
+  "intent": "ranking",
+  "stats": ["pts"],
+  "filters": {"season": "2023-24"},
+  "min_games": 3,
+  "min_value": 20
+}
+```
+
+```sh
+python -B scripts/ask_nbadb.py --data tests/fixtures/player-game-logs.csv --query-json ranking.json
+```
+
+After building, run `python -B -m unittest discover -s tests -v`. The suite uses simulated Gemini responses and the real C++ executable. For live verification, run the following command with the local 2023–24 season file. It prompts for a key if one is absent and compares five Gemini translations with direct C++ queries.
+
+```sh
+python -B tests/check_gemini_live.py --data data/local/2023-24.csv
+```

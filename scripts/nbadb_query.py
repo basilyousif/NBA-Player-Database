@@ -1,0 +1,271 @@
+"""Validate a search plan and map it to NBAdb's structured CLI."""
+
+from dataclasses import dataclass
+from datetime import date
+import csv
+import math
+from pathlib import Path
+import re
+import unicodedata
+
+
+STATS = (
+    'pts', 'reb', 'ast', 'fgm', 'fga', 'fg3m', 'fg3a', 'ftm', 'fta', 'oreb', 'dreb',
+    'stl', 'blk', 'tov', 'pf', 'plus_minus',
+)
+COMMANDS = {
+    'ranking': '--rank-players',
+    'game_log': '--game-log',
+    'threshold_count': '--count-games',
+    'comparison': '--compare-players',
+}
+FILTER_OPTIONS = {
+    'season': '--season', 'from_season': '--from-season', 'to_season': '--to-season',
+    'from_date': '--from-date', 'to_date': '--to-date',
+    'team': '--team', 'opponent': '--opponent', 'venue': '--venue',
+}
+MODE_OPTIONS = {
+    'ranking': {'aggregation': '--aggregation', 'min_value': '--min-value',
+                'min_games': '--min-games', 'limit': '--limit'},
+    'game_log': {'last': '--last'},
+    'threshold_count': {'at_least': '--at-least', 'min_games': '--min-games', 'limit': '--limit'},
+    'comparison': {},
+}
+SCHEMA = {
+    'type': 'object',
+    'additionalProperties': False,
+    'required': ['intent'],
+    'properties': {
+        'intent': {'type': 'string', 'enum': [*COMMANDS, 'clarify', 'unsupported']},
+        'players': {'type': 'array', 'items': {'type': 'string'}},
+        'stats': {'type': 'array', 'items': {'type': 'string', 'enum': list(STATS)}},
+        'filters': {
+            'type': 'object', 'additionalProperties': False,
+            'properties': {
+                **{key: {'type': 'string'} for key in FILTER_OPTIONS},
+                'venue': {'type': 'string', 'enum': ['home', 'away']},
+            },
+        },
+        'aggregation': {'type': 'string', 'enum': ['total', 'per-game']},
+        'min_value': {'type': 'number'},
+        'min_games': {'type': 'integer', 'minimum': 1},
+        'limit': {'type': 'integer', 'minimum': 1},
+        'last': {'type': 'integer', 'minimum': 1},
+        'at_least': {'type': 'integer'},
+    },
+}
+
+
+class QueryError(ValueError):
+    """A question, translation, or local data selection cannot be used."""
+
+
+class Clarification(QueryError):
+    """A player or query scope needs clarification."""
+
+
+class UnsupportedQuery(QueryError):
+    """The requested stats or time period are outside the supported data."""
+
+
+def name_key(value):
+    letters = unicodedata.normalize('NFKD', value.casefold())
+    return ' '.join(re.findall(r'[^\W_]+', ''.join(c for c in letters if not unicodedata.combining(c))))
+
+
+def season_year(season):
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}', season):
+        raise QueryError('Expected a season in YYYY-YY format.')
+    year = int(season[:4])
+    if year == 0 or int(season[5:]) != (year + 1) % 100:
+        raise QueryError('Expected a season spanning consecutive years.')
+    return year
+
+
+def calendar_date(value):
+    try:
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() == value:
+            return parsed
+    except ValueError:
+        pass
+    raise QueryError('Expected a valid game date in YYYY-MM-DD format.')
+
+
+@dataclass
+class Catalog:
+    names: dict[str, dict[int, str]]
+    seasons: dict[str, tuple[str, str]]
+
+    @classmethod
+    def read(cls, paths):
+        names = {}
+        seasons = {}
+        cached_names = {}
+        required = {'player_id', 'player_name', 'season', 'game_date'}
+        for path in paths:
+            try:
+                with path.open(encoding='utf-8-sig', newline='') as source:
+                    rows = csv.DictReader(source, strict=True)
+                    if not required.issubset(rows.fieldnames or []):
+                        raise QueryError(f'{path.name}: expected a normalized game-log CSV.')
+                    for row in rows:
+                        player_id = int(row['player_id'])
+                        name = row['player_name']
+                        season = row['season']
+                        day = row['game_date']
+                        if player_id <= 0 or not name or not season or not day:
+                            raise ValueError('Missing player, season, or game date')
+                        if name not in cached_names:
+                            cached_names[name] = name_key(name)
+                        names.setdefault(cached_names[name], {})[player_id] = name
+                        first, last = seasons.get(season, (day, day))
+                        seasons[season] = (min(first, day), max(last, day))
+            except QueryError:
+                raise
+            except (OSError, UnicodeError, csv.Error, ValueError, TypeError) as error:
+                raise QueryError(f'Could not read game-log metadata in {path.name}. Run --import-game-logs to check it.') from error
+        if not seasons:
+            raise QueryError('No player-game rows were imported.')
+        for season, (first, last) in seasons.items():
+            season_year(season)
+            calendar_date(first)
+            calendar_date(last)
+        return cls(names, seasons)
+
+    def resolve_player(self, name):
+        key = name_key(name)
+        matches = self.names.get(key, {})
+        if not matches and key in {'steph', 'steph curry', 'sga'}:
+            alias = {'steph': 'stephen curry', 'steph curry': 'stephen curry', 'sga': 'shai gilgeous alexander'}
+            matches = self.names.get(alias[key], {})
+        if not matches and key and ' ' not in key:
+            matches = {player_id: label for full, entries in self.names.items() if key in full.split()
+                       for player_id, label in entries.items()}
+        if not matches:
+            raise UnsupportedQuery(f'No imported player matches {name!r}. Try the name shown in the game logs.')
+        if len(matches) != 1:
+            candidates = ', '.join(sorted(matches.values())[:6])
+            raise Clarification(f'Which player did you mean by {name!r}? Matches include {candidates}.')
+        return next(iter(matches.items()))
+
+    def validate_coverage(self, filters):
+        exact = filters.get('season')
+        first = filters.get('from_season')
+        last = filters.get('to_season')
+        if exact and (first or last):
+            raise QueryError('Use one season or a season range.')
+        available = {season_year(season) for season in self.seasons}
+        for bound in (exact, first, last):
+            if bound and season_year(bound) not in available:
+                raise UnsupportedQuery(f'No game logs were supplied for {bound}.')
+        start = season_year(exact or first) if exact or first else min(available)
+        end = season_year(exact or last) if exact or last else max(available)
+        if start > end:
+            raise QueryError('The first season must be on or before the last season.')
+        missing = next((year for year in range(start, end + 1) if year not in available), None)
+        if (exact or first or last) and missing is not None:
+            raise UnsupportedQuery(f'No game logs were supplied for {missing}-{(missing + 1) % 100:02}.')
+
+        loaded = [bounds for season, bounds in self.seasons.items() if start <= season_year(season) <= end]
+        earliest = min(bounds[0] for bounds in loaded)
+        latest = max(bounds[1] for bounds in loaded)
+        from_date = filters.get('from_date', earliest)
+        to_date = filters.get('to_date', latest)
+        calendar_date(from_date)
+        calendar_date(to_date)
+        if from_date > latest or to_date < earliest:
+            raise UnsupportedQuery(f'The requested dates are outside the imported range ({earliest} to {latest}).')
+        if from_date > to_date:
+            raise QueryError('The first game date must be on or before the last date.')
+
+
+def checked_text(value, label):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise QueryError(f'Expected printable text for {label}.')
+    return value.strip()
+
+
+def checked_fields(value, allowed, label):
+    if not isinstance(value, dict) or value.keys() - allowed:
+        raise QueryError(f'Invalid fields in {label}.')
+    return value
+
+
+def validated_plan(raw):
+    if not isinstance(raw, dict) or not isinstance(raw.get('intent'), str):
+        raise QueryError('Expected a query object with an intent.')
+    intent = raw['intent']
+    if intent in {'clarify', 'unsupported'}:
+        checked_fields(raw, {'intent'}, 'the translation')
+        if intent == 'clarify':
+            raise Clarification('Which player, stat, and time period did you mean? Try a more specific question.')
+        raise UnsupportedQuery('That question is outside the supported historical player box-score queries.')
+    if intent not in COMMANDS:
+        raise QueryError('Unknown query intent.')
+    checked_fields(raw, {'intent', 'players', 'stats', 'filters'} | MODE_OPTIONS[intent].keys(), 'the query')
+
+    players = raw.get('players', [])
+    stats = raw.get('stats', [])
+    if not isinstance(players, list) or not isinstance(stats, list):
+        raise QueryError('Players and stats must be arrays.')
+    players = [checked_text(name, 'a player name') for name in players]
+    if ((intent == 'comparison' and len(players) < 2) or (intent == 'game_log' and len(players) != 1)
+            or (intent in {'ranking', 'threshold_count'} and len(players) > 1)):
+        raise QueryError(f'Wrong number of players for {intent}.')
+    if any(not isinstance(stat, str) or stat not in STATS for stat in stats):
+        raise QueryError('Invalid box-score stat in the translation.')
+    if len(stats) != len(set(stats)) or (intent in {'ranking', 'threshold_count'} and len(stats) > 1):
+        raise QueryError('Wrong number of distinct stats for this query.')
+
+    supplied_filters = checked_fields(raw.get('filters', {}), FILTER_OPTIONS.keys(), 'the filters')
+    filters = {key: checked_text(value, key) for key, value in supplied_filters.items()}
+    for key in ('team', 'opponent'):
+        if key in filters and not re.fullmatch(r'[A-Z]{3}', filters[key]):
+            raise QueryError(f'Expected an uppercase team abbreviation for {key}.')
+    if 'venue' in filters and filters['venue'] not in {'home', 'away'}:
+        raise QueryError('Venue must be home or away.')
+
+    options = {key: raw[key] for key in MODE_OPTIONS[intent] if key in raw}
+    for key, value in options.items():
+        if key in {'min_games', 'last', 'limit'} and (type(value) is not int or not 1 <= value <= 2**31 - 1):
+            raise QueryError(f'{key} must be a positive integer.')
+        if key == 'at_least' and (type(value) is not int or not -(2**31) <= value <= 2**31 - 1):
+            raise QueryError('at_least must be a 32-bit integer.')
+        if key == 'min_value' and (type(value) not in {int, float} or not -(2**63) <= value < 2**63
+                                   or not math.isfinite(value)):
+            raise QueryError('min_value must be a finite number in the supported stat range.')
+        if key == 'aggregation' and value not in ('total', 'per-game'):
+            raise QueryError('Aggregation must be total or per-game.')
+    if intent == 'threshold_count' and 'at_least' not in options:
+        raise QueryError('A threshold-count query requires at_least.')
+    return intent, players, stats, filters, options
+
+
+def engine_command(raw, catalog, engine: Path, paths):
+    intent, players, stats, filters, options = validated_plan(raw)
+    catalog.validate_coverage(filters)
+    resolved = [catalog.resolve_player(name) for name in players]
+    ids = [player_id for player_id, _ in resolved]
+    if len(ids) != len(set(ids)):
+        raise Clarification('Select distinct players for the comparison.')
+
+    command = [str(engine.resolve()), COMMANDS[intent], *(str(path.resolve()) for path in paths)]
+    for player_id in ids:
+        command.extend(('--player-id', str(player_id)))
+    for stat in stats:
+        command.extend(('--stat', stat))
+    for key, value in filters.items():
+        command.extend((FILTER_OPTIONS[key], value))
+    for key, value in options.items():
+        command.extend((MODE_OPTIONS[intent][key], str(value)))
+
+    interpretation = {'intent': intent, 'filters': filters, **options}
+    interpretation['stats'] = stats or (['pts', 'reb', 'ast'] if intent in {'game_log', 'comparison'} else ['pts'])
+    if resolved:
+        interpretation['players'] = [{'id': player_id, 'name': name} for player_id, name in resolved]
+    if intent == 'ranking':
+        interpretation.setdefault('aggregation', 'per-game')
+    if intent in {'ranking', 'threshold_count'}:
+        interpretation.setdefault('min_games', 1)
+    return command, interpretation
