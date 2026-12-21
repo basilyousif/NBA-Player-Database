@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from nbadb_web import TRANSLATIONS_PER_MINUTE, create_app
+from nbadb_query import QueryError
 
 
 class DemoApiTests(unittest.TestCase):
@@ -51,6 +52,24 @@ class DemoApiTests(unittest.TestCase):
         self.assertEqual(response.get_json()['source'], 'gemini')
         self.assertEqual(response.get_json()['rows'][0][2], 'Ada Sample')
         self.assertNotIn('placeholder-key', response.get_data(as_text=True))
+
+    def test_provider_failures_and_translation_errors_are_distinguished(self):
+        with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):
+            app = create_app()
+        client = app.test_client()
+        question = {'question': 'Rank players who averaged 20 PPG.'}
+        with patch('ask_nbadb.urlopen', side_effect=TimeoutError('provider-detail-marker')):
+            with self.assertLogs(app.logger, level='WARNING') as logs:
+                unavailable = client.post('/api/search', json=question)
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertIn('Could not reach Gemini', logs.output[0])
+        self.assertNotIn('placeholder-key', logs.output[0])
+        self.assertNotIn('provider-detail-marker', logs.output[0])
+        with patch('nbadb_web.translate', side_effect=QueryError('invalid-translation-marker')):
+            rejected = client.post('/api/search', json=question)
+        self.assertEqual(rejected.status_code, 422)
+        self.assertNotIn('invalid-translation-marker', rejected.get_data(as_text=True))
+        self.assertEqual(client.post('/api/search', json={'example': 'rank'}).status_code, 200)
 
     def test_gemini_limit_keeps_keyless_examples_available(self):
         with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):

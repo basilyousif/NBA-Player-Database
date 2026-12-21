@@ -13,7 +13,7 @@ from time import monotonic
 from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
-from ask_nbadb import ENGINE, ROOT, translate
+from ask_nbadb import DIRECT_QUERY_HINT, ENGINE, ROOT, GeminiServiceError, translate
 from nbadb_query import Catalog, Clarification, QueryError, UnsupportedQuery, engine_command
 
 
@@ -147,8 +147,12 @@ def create_app():
                         return jsonify(error='Free-text search reached its minute limit. Try again shortly.'), 429
                     recent_translations.append(now)
                     plan = translate(question, catalog, api_key, timeout=12, retry_delays=())
+                except GeminiServiceError as error:
+                    app.logger.warning('Gemini service: %s', str(error).removesuffix(f' {DIRECT_QUERY_HINT}'))
+                    return jsonify(error='Typed search is temporarily unavailable. The examples still work.'), 503
                 except QueryError:
-                    return jsonify(error='Gemini could not translate this question. Try rephrasing or choose an example.'), 502
+                    app.logger.warning('Gemini returned a query that failed translation checks.')
+                    return jsonify(error='Gemini could not translate this question. Try rephrasing or choose an example.'), 422
                 finally:
                     translation_lock.release()
                 source = 'gemini'
