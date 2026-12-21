@@ -1,0 +1,67 @@
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+
+from nbadb_web import create_app
+
+
+class DemoApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': ''}):
+            cls.client = create_app().test_client()
+
+    def test_demo_metadata_labels_the_fixture_and_lists_the_examples(self):
+        result = self.client.get('/api/demo').get_json()
+        self.assertEqual(result['dataset'], 'fixture')
+        self.assertFalse(result['can_ask'])
+        self.assertEqual([item['id'] for item in result['examples']], ['rank', 'logs', 'count', 'compare'])
+        self.assertEqual(result['seasons'][0], {'season': '2023-24', 'games': 3, 'rows': 5})
+        self.assertEqual(self.client.get('/api/health').get_json(), {'status': 'ok'})
+
+    def test_examples_run_the_four_cpp_commands_without_credentials(self):
+        with patch('nbadb_web.translate') as provider:
+            results = {key: self.client.post('/api/search', json={'example': key}).get_json()
+                       for key in ('rank', 'logs', 'count', 'compare')}
+        provider.assert_not_called()
+        self.assertEqual(results['rank']['rows'], [['1', '9001', 'Ada Sample', '3', '60', '20.0']])
+        self.assertEqual([row[0] for row in results['logs']['rows']], ['2024-02-29', '2023-11-01'])
+        self.assertEqual(results['count']['rows'][0][-2:], ['3', '2'])
+        self.assertEqual(results['compare']['columns'], ['metric', 'Ada Sample', 'Example, "Quinn"'])
+
+    def test_exact_example_text_and_unavailable_free_text(self):
+        question = self.client.get('/api/demo').get_json()['examples'][0]['question']
+        result = self.client.post('/api/search', json={'question': question})
+        self.assertEqual(result.get_json()['source'], 'example')
+        result = self.client.post('/api/search', json={'question': 'Who scored the most at home?'})
+        self.assertEqual(result.status_code, 503)
+
+    def test_gemini_plan_uses_the_same_engine(self):
+        with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):
+            client = create_app().test_client()
+        plan = {'intent': 'ranking', 'stats': ['pts'], 'min_value': 20, 'filters': {'season': '2023-24'}}
+        with patch('nbadb_web.translate', return_value=plan):
+            response = client.post('/api/search', json={'question': 'Rank the players at 20 PPG.'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['source'], 'gemini')
+        self.assertEqual(response.get_json()['rows'][0][2], 'Ada Sample')
+        self.assertNotIn('placeholder-key', response.get_data(as_text=True))
+
+    def test_rejects_invalid_requests_before_running_the_engine(self):
+        with patch('nbadb_web.run_engine') as engine:
+            for payload in ({}, {'example': []}, {'question': ' '}, {'question': 'x' * 401},
+                            {'example': 'rank', 'question': 'anything'}, {'paths': ['games.csv']}):
+                with self.subTest(payload=payload):
+                    self.assertEqual(self.client.post('/api/search', json=payload).status_code, 400)
+            self.assertEqual(self.client.post('/api/search', json={'example': 'missing'}).status_code, 404)
+            self.assertEqual(self.client.post('/api/search', json={'question': 'x' * 2048}).status_code, 413)
+        engine.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()
