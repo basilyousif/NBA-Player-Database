@@ -7,7 +7,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from nbadb_web import create_app
+from nbadb_web import TRANSLATIONS_PER_MINUTE, create_app
+from nbadb_query import QueryError
 
 
 class DemoApiTests(unittest.TestCase):
@@ -51,6 +52,47 @@ class DemoApiTests(unittest.TestCase):
         self.assertEqual(response.get_json()['source'], 'gemini')
         self.assertEqual(response.get_json()['rows'][0][2], 'Ada Sample')
         self.assertNotIn('placeholder-key', response.get_data(as_text=True))
+
+    def test_provider_failures_and_translation_errors_are_distinguished(self):
+        with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):
+            app = create_app()
+        client = app.test_client()
+        question = {'question': 'Rank players who averaged 20 PPG.'}
+        with patch('ask_nbadb.urlopen', side_effect=TimeoutError('provider-detail-marker')):
+            with self.assertLogs(app.logger, level='WARNING') as logs:
+                unavailable = client.post('/api/search', json=question)
+        self.assertEqual(unavailable.status_code, 503)
+        self.assertIn('Could not reach Gemini', logs.output[0])
+        self.assertNotIn('placeholder-key', logs.output[0])
+        self.assertNotIn('provider-detail-marker', logs.output[0])
+        with patch('nbadb_web.translate', side_effect=QueryError('invalid-translation-marker')):
+            rejected = client.post('/api/search', json=question)
+        self.assertEqual(rejected.status_code, 422)
+        self.assertNotIn('invalid-translation-marker', rejected.get_data(as_text=True))
+        self.assertEqual(client.post('/api/search', json={'example': 'rank'}).status_code, 200)
+
+    def test_gemini_limit_keeps_keyless_examples_available(self):
+        with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):
+            client = create_app().test_client()
+        plan = {'intent': 'ranking', 'stats': ['pts'], 'min_value': 20, 'filters': {'season': '2023-24'}}
+        question = {'question': 'Rank the players at 20 PPG.'}
+        with patch('nbadb_web.translate', return_value=plan) as provider, patch('nbadb_web.monotonic', return_value=100) as now:
+            for _ in range(TRANSLATIONS_PER_MINUTE):
+                self.assertEqual(client.post('/api/search', json=question).status_code, 200)
+            self.assertEqual(client.post('/api/search', json=question).status_code, 429)
+            self.assertEqual(client.post('/api/search', json={'example': 'rank'}).status_code, 200)
+            self.assertEqual(provider.call_count, TRANSLATIONS_PER_MINUTE)
+            now.return_value = 160
+            self.assertEqual(client.post('/api/search', json=question).status_code, 200)
+
+    def test_demo_assets_and_headers(self):
+        with self.client.get('/') as page:
+            self.assertEqual(page.status_code, 200)
+            self.assertIn('Search NBA', page.get_data(as_text=True))
+            self.assertIn("frame-ancestors 'none'", page.headers['Content-Security-Policy'])
+        with self.client.get('/assets/demo.js') as javascript:
+            self.assertEqual(javascript.status_code, 200)
+        self.assertEqual(self.client.get('/api/demo').headers['Cache-Control'], 'no-store')
 
     def test_rejects_invalid_requests_before_running_the_engine(self):
         with patch('nbadb_web.run_engine') as engine:

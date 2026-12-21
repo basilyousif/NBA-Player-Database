@@ -1,22 +1,26 @@
 """Serve the NBAdb search API around the existing C++ executable."""
 
 import argparse
+from collections import deque
 import csv
 import os
 from pathlib import Path
 import re
 import subprocess
+from threading import Lock
+from time import monotonic
 
 from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
-from ask_nbadb import ENGINE, ROOT, translate
+from ask_nbadb import DIRECT_QUERY_HINT, ENGINE, ROOT, GeminiServiceError, translate
 from nbadb_query import Catalog, Clarification, QueryError, UnsupportedQuery, engine_command
 
 
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
 WEB_ROOT = ROOT / 'web'
 MAX_ROWS = 100
+TRANSLATIONS_PER_MINUTE = 6
 SEASON_FILE = re.compile(r'20[0-9]{2}-[0-9]{2}\.csv')
 
 FIXTURE_EXAMPLES = (
@@ -74,6 +78,8 @@ def create_app():
     catalog = Catalog.read(paths)
     coverage = read_coverage(paths)
     api_key = os.environ.get('GEMINI_API_KEY', '').strip()
+    translation_lock = Lock()
+    recent_translations = deque()
     examples = {}
     if '2023-24' in catalog.seasons:
         for example_id, label, question, plan in (HISTORICAL_EXAMPLES if data_dir else FIXTURE_EXAMPLES):
@@ -87,6 +93,16 @@ def create_app():
     @app.get('/')
     def index():
         return send_from_directory(WEB_ROOT, 'index.html')
+
+    @app.after_request
+    def set_response_headers(response):
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        if request.path.startswith('/api/'):
+            response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @app.get('/api/health')
     def health():
@@ -121,10 +137,24 @@ def create_app():
             else:
                 if not api_key:
                     return jsonify(error='Try one of the examples. Free-text search is unavailable.'), 503
+                if not translation_lock.acquire(blocking=False):
+                    return jsonify(error='Another free-text search is running. Try again shortly.'), 429
                 try:
-                    plan = translate(question, catalog, api_key)
+                    now = monotonic()
+                    while recent_translations and now - recent_translations[0] >= 60:
+                        recent_translations.popleft()
+                    if len(recent_translations) >= TRANSLATIONS_PER_MINUTE:
+                        return jsonify(error='Free-text search reached its minute limit. Try again shortly.'), 429
+                    recent_translations.append(now)
+                    plan = translate(question, catalog, api_key, retry_delays=())
+                except GeminiServiceError as error:
+                    app.logger.warning('Gemini service: %s', str(error).removesuffix(f' {DIRECT_QUERY_HINT}'))
+                    return jsonify(error='Typed search is temporarily unavailable. The examples still work.'), 503
                 except QueryError:
-                    return jsonify(error='Gemini could not translate this question. Try rephrasing or choose an example.'), 502
+                    app.logger.warning('Gemini returned a query that failed translation checks.')
+                    return jsonify(error='Gemini could not translate this question. Try rephrasing or choose an example.'), 422
+                finally:
+                    translation_lock.release()
                 source = 'gemini'
         else:
             return jsonify(error='Send one example ID or one question.'), 400
