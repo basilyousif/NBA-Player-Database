@@ -143,16 +143,16 @@ python -B tests/check_gemini_live.py --data data/local/2023-24.csv
 
 A successful run ends with `All five live Gemini checks passed.`
 
-## Run the demo API
+## Run the web demo
 
-Build NBAdb, install the web dependencies, and start the API from the repository root.
+Build NBAdb, install the web dependencies, and start the demo from the repository root.
 
 ```sh
 python -m pip install -r requirements-web.txt
 python -B scripts/nbadb_web.py
 ```
 
-The default address is `http://127.0.0.1:8080`. `GET /api/demo` lists example IDs and dataset coverage. `POST /api/search` accepts a JSON object such as `{"example":"rank"}` or `{"question":"Who averaged at least 25 PPG in 2023-24?"}`. The result contains the interpreted filters, table columns, and rows from the C++ engine.
+Open `http://127.0.0.1:8080` to use the search page. `GET /api/demo` lists example IDs and dataset coverage. `POST /api/search` accepts a JSON object such as `{"example":"rank"}` or `{"question":"Who averaged at least 25 PPG in 2023-24?"}`. The result contains the interpreted filters, table columns, and rows from the C++ engine.
 
 The service starts with the synthetic fixture. Set `NBADB_DATA_DIR` to a directory of normalized `YYYY-YY.csv` season files to use historical data. Sample questions work without credentials. To enable free-text translation, set `GEMINI_API_KEY` in the server environment.
 
