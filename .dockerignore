@@ -1,0 +1,9 @@
+.git
+.venv
+.env
+.env.*
+data
+NBADatabase
+NBADatabase.exe
+tests
+**/__pycache__

@@ -155,10 +155,10 @@ def bad_request_message(error):
     return 'Gemini request failed with HTTP 400.'
 
 
-def request_plan(request):
-    for delay in (2, 4, None):
+def request_plan(request, *, timeout, retry_delays):
+    for delay in (*retry_delays, None):
         try:
-            with urlopen(request, timeout=30) as response:
+            with urlopen(request, timeout=timeout) as response:
                 return response_plan(json.load(response))
         except HTTPError as error:
             if error.code != 503 or delay is None or (error.headers and error.headers.get('Retry-After')):
@@ -167,7 +167,7 @@ def request_plan(request):
             sleep(delay)
 
 
-def translate(question, catalog, api_key):
+def translate(question, catalog, api_key, *, timeout=30, retry_delays=(2, 4)):
     if not api_key:
         raise QueryError(f'Set GEMINI_API_KEY in this terminal to use Gemini. {DIRECT_QUERY_HINT}')
     if not api_key.isascii() or not api_key.isprintable() or ' ' in api_key:
@@ -190,7 +190,8 @@ def translate(question, catalog, api_key):
                       headers={'Content-Type': 'application/json'}, method='POST')
     request.add_unredirected_header('x-goog-api-key', api_key)
     try:
-        return normalize_translation(request_plan(request), seasons, ranking_minimum)
+        return normalize_translation(request_plan(request, timeout=timeout, retry_delays=retry_delays),
+                                     seasons, ranking_minimum)
     except HTTPError as error:
         code = error.code
         if code == 400:

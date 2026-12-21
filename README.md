@@ -157,3 +157,14 @@ Open `http://127.0.0.1:8080` to use the search page. `GET /api/demo` lists examp
 The service starts with the synthetic fixture. Set `NBADB_DATA_DIR` to a directory of normalized `YYYY-YY.csv` season files to use historical data. Sample questions work without credentials. To enable free-text translation, set `GEMINI_API_KEY` in the server environment.
 
 Verify the API with `python -B -m unittest discover -s tests/web -v`.
+
+### Deploy the standalone demo
+
+The Docker build compiles C++17, verifies the pinned Parquet downloads by checksum, and converts the five regular seasons for the server. The public demo links to the dataset and labels 2024–25 as partial. Use the dataset for the personal portfolio purpose described in its [dataset card](https://huggingface.co/datasets/cbratkovics/nba-game-logs#provenance).
+
+```sh
+docker build -t nbadb-demo .
+docker run --rm -p 127.0.0.1:8080:10000 nbadb-demo
+```
+
+On Render, use a Docker web service at the repository root with `/api/health` as the health check. All four sample queries are available immediately. To enable free-text search, add `GEMINI_API_KEY` privately in the service’s Environment settings and redeploy. The server allows six free-text requests per minute in total, with one translation running at a time. The example buttons use the C++ engine directly and stay available independently of Gemini.
