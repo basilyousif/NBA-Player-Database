@@ -1,0 +1,156 @@
+"""Serve the NBAdb search API around the existing C++ executable."""
+
+import argparse
+import csv
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from flask import Flask, jsonify, request
+from waitress import serve
+
+from ask_nbadb import ENGINE, ROOT, translate
+from nbadb_query import Catalog, Clarification, QueryError, UnsupportedQuery, engine_command
+
+
+FIXTURE = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
+MAX_ROWS = 100
+SEASON_FILE = re.compile(r'20[0-9]{2}-[0-9]{2}\.csv')
+
+FIXTURE_EXAMPLES = (
+    ('rank', 'Scoring leaders', 'Who averaged at least 20 PPG in 2023-24?',
+     {'intent': 'ranking', 'stats': ['pts'], 'min_value': 20}),
+    ('logs', 'Game log', 'Show Ada Sample’s last two home games in 2023-24.',
+     {'intent': 'game_log', 'players': ['Ada Sample'], 'last': 2, 'filters': {'venue': 'home'}}),
+    ('count', 'Threshold count', 'How many 25-point games did Ada Sample have in 2023-24?',
+     {'intent': 'threshold_count', 'players': ['Ada Sample'], 'stats': ['pts'], 'at_least': 25}),
+    ('compare', 'Player comparison', 'Compare Ada Sample and Quinn on points and assists in 2023-24.',
+     {'intent': 'comparison', 'players': ['Ada Sample', 'Quinn'], 'stats': ['pts', 'ast']}),
+)
+
+HISTORICAL_EXAMPLES = (
+    ('rank', 'Scoring leaders', 'Who averaged at least 25 PPG in 2023-24?',
+     {'intent': 'ranking', 'stats': ['pts'], 'min_value': 25}),
+    ('logs', 'Game log', 'Show Jokić’s last two games against the Lakers in 2023-24.',
+     {'intent': 'game_log', 'players': ['Nikola Jokic'], 'last': 2, 'filters': {'opponent': 'LAL'}}),
+    ('count', '40-point games', 'How many 40-point games did Luka Dončić have in 2023-24?',
+     {'intent': 'threshold_count', 'players': ['Luka Doncic'], 'stats': ['pts'], 'at_least': 40}),
+    ('compare', 'Player comparison', 'Compare Embiid and Jokić on points and assists in 2023-24.',
+     {'intent': 'comparison', 'players': ['Joel Embiid', 'Nikola Jokic'], 'stats': ['pts', 'ast']}),
+)
+
+
+def load_paths(data_dir):
+    if not data_dir:
+        return [FIXTURE]
+    paths = sorted(path for path in Path(data_dir).glob('*.csv') if path.is_file() and SEASON_FILE.fullmatch(path.name))
+    if not paths:
+        raise QueryError('NBADB_DATA_DIR must contain season CSVs named YYYY-YY.csv.')
+    return paths
+
+
+def run_engine(command):
+    env = {key: value for key, value in os.environ.items() if key.upper() != 'GEMINI_API_KEY'}
+    return subprocess.run(command, env=env, cwd=ROOT, capture_output=True,
+                          encoding='utf-8', check=True, timeout=15).stdout
+
+
+def read_coverage(paths):
+    output = run_engine([str(ENGINE), '--import-game-logs', *(str(path.resolve()) for path in paths)])
+    return [{'season': row['Season'], 'games': int(row['Games']), 'rows': int(row['Player-game rows'])}
+            for row in csv.DictReader(output.splitlines()[1:], delimiter='\t')]
+
+
+def create_app():
+    app = Flask(__name__, static_folder=None)
+    app.config['MAX_CONTENT_LENGTH'] = 2048
+    if not ENGINE.is_file():
+        raise QueryError('Build NBAdb before starting the web demo.')
+
+    data_dir = os.environ.get('NBADB_DATA_DIR')
+    paths = load_paths(data_dir)
+    catalog = Catalog.read(paths)
+    coverage = read_coverage(paths)
+    api_key = os.environ.get('GEMINI_API_KEY', '').strip()
+    examples = {}
+    if '2023-24' in catalog.seasons:
+        for example_id, label, question, plan in (HISTORICAL_EXAMPLES if data_dir else FIXTURE_EXAMPLES):
+            plan = {**plan, 'filters': {**plan.get('filters', {}), 'season': '2023-24'}}
+            try:
+                engine_command(plan, catalog, ENGINE, paths)
+            except (Clarification, UnsupportedQuery):
+                continue
+            examples[example_id] = (label, question, plan)
+
+    @app.get('/api/health')
+    def health():
+        return jsonify(status='ok')
+
+    @app.get('/api/demo')
+    def demo():
+        return jsonify(dataset='historical' if data_dir else 'fixture', seasons=coverage, can_ask=bool(api_key),
+                       examples=[{'id': key, 'label': label, 'question': question}
+                                 for key, (label, question, _) in examples.items()])
+
+    @app.post('/api/search')
+    def search():
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or len(payload) != 1:
+            return jsonify(error='Send one example ID or one question.'), 400
+
+        if 'example' in payload and isinstance(payload['example'], str):
+            example = examples.get(payload['example'])
+            if example is None:
+                return jsonify(error='This example is unavailable for the loaded data.'), 404
+            _, question, plan = example
+            source = 'example'
+        elif 'question' in payload and isinstance(payload['question'], str):
+            question = payload['question'].strip()
+            if not 1 <= len(question) <= 400 or not question.isprintable():
+                return jsonify(error='Enter a single question of up to 400 characters.'), 400
+            example = next((value for value in examples.values() if value[1].casefold() == question.casefold()), None)
+            if example:
+                _, question, plan = example
+                source = 'example'
+            else:
+                if not api_key:
+                    return jsonify(error='Try one of the examples. Free-text search is unavailable.'), 503
+                try:
+                    plan = translate(question, catalog, api_key)
+                except QueryError:
+                    return jsonify(error='Gemini could not translate this question. Try rephrasing or choose an example.'), 502
+                source = 'gemini'
+        else:
+            return jsonify(error='Send one example ID or one question.'), 400
+
+        try:
+            command, interpretation = engine_command(plan, catalog, ENGINE, paths)
+            header, *rows = csv.reader(run_engine(command).splitlines(), delimiter='\t')
+        except (Clarification, UnsupportedQuery, QueryError) as error:
+            return jsonify(error=str(error)), 422
+        except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+            app.logger.warning('NBAdb could not return a result table.')
+            return jsonify(error='The stats engine could not finish this search. Try again.'), 503
+
+        return jsonify(question=question, source=source, interpretation=interpretation,
+                       columns=header, rows=rows[:MAX_ROWS], total_rows=len(rows))
+
+    @app.errorhandler(413)
+    def request_too_large(_error):
+        return jsonify(error='This search request is too large.'), 413
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=os.environ.get('PORT', '8080'))
+    args = parser.parse_args()
+    serve(create_app(), host=args.host, port=args.port, threads=4,
+          max_request_body_size=2048, connection_limit=40, channel_timeout=45)
+
+
+if __name__ == '__main__':
+    main()
