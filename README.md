@@ -1,6 +1,6 @@
 # NBAdb
 
-NBAdb is a C++17 command-line player directory. It loads player records into a 30-bucket hash table and lets you list, search, add, delete, and count the loaded records.
+NBAdb is a C++17 command-line tool for looking up player records and ranking players from historical game logs. It includes a 30-bucket hash table for the player directory and a separate query engine for regular-season box scores.
 
 ## Build and run
 
@@ -60,3 +60,33 @@ python scripts/convert_game_logs.py data/local/game_logs_2023-24.parquet data/lo
 The source documents seven missing games for 2024–25. Treat results from that season as partial until those games can be reconciled.
 
 Run the importer checks after building with `python tests/test_game_log_import.py`. The checks use synthetic data and Python's standard library.
+
+## Rank players
+
+Use `--rank-players` with the same CSV files. This fixture example ranks players who averaged at least 20 points in 2023–24 while playing at least three games.
+
+```sh
+./NBADatabase --rank-players tests/fixtures/player-game-logs.csv --season 2023-24 --stat pts --min-value 20 --min-games 3
+```
+
+For the historical 25 PPG demo, convert the 2023–24 file as above and pass it to the ranking command. Omit `--min-games` to include any player with a matching appearance.
+
+```sh
+./NBADatabase --rank-players data/local/2023-24.csv --season 2023-24 --stat pts --min-value 25
+```
+
+| Option | Effect |
+| --- | --- |
+| `--season YYYY-YY` | Match one season. |
+| `--from-season YYYY-YY`, `--to-season YYYY-YY` | Apply inclusive season bounds. |
+| `--from-date YYYY-MM-DD`, `--to-date YYYY-MM-DD` | Apply inclusive game-date bounds. |
+| `--player NAME`, `--player-id ID` | Match one player. Use their ID if more than one player has the same exact name. |
+| `--team ABBR`, `--opponent ABBR`, `--venue home\|away` | Match the team played for, opponent, or venue on each appearance. |
+| `--stat COLUMN` | Select an integer box-score column such as `pts`, `reb`, `ast`, `fg3m`, or `plus_minus`. Defaults to `pts`. |
+| `--aggregation total\|per-game` | Rank by the stat total or the per-game average. Defaults to `per-game`. |
+| `--min-games N` | Require at least `N` matching games. Defaults to one. |
+| `--min-value N`, `--limit N` | Set an inclusive minimum for the ranking metric or keep only the top `N` rows. |
+
+Filters combine before aggregation. NBAdb groups appearances by player ID, counts zero-point games, and computes each average using games that match the filters. It applies thresholds and sorts the values before rounding the displayed average. Equal values are ordered by player ID. The result table reports games, total, and average. Each selected season's input coverage is reported separately from the result table.
+
+Run `python tests/test_player_rankings.py` after building to check the ranking behavior with synthetic data.

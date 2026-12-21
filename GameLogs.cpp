@@ -5,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <locale>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -80,6 +81,8 @@ int parseInteger(std::string_view text, std::string_view column)
     return value;
 }
 
+} // namespace
+
 int parseGameYear(std::string_view date)
 {
     if (date.size() != 10 || date[4] != '-' || date[7] != '-' ||
@@ -117,6 +120,27 @@ int parseSeasonYear(std::string_view value)
     }
     return start;
 }
+
+BoxStat parseBoxStat(std::string_view column)
+{
+    const auto first = columns.begin() + firstStat;
+    const auto match = std::find(first, columns.end(), column);
+    if (match == columns.end()) {
+        throw std::invalid_argument("Unknown box-score stat: " + std::string(column));
+    }
+    return static_cast<BoxStat>(match - first);
+}
+
+std::string_view boxStatColumn(BoxStat stat)
+{
+    const auto index = static_cast<std::size_t>(stat);
+    if (index >= static_cast<std::size_t>(BoxStat::count)) {
+        throw std::invalid_argument("Invalid box-score stat");
+    }
+    return columns[firstStat + index];
+}
+
+namespace {
 
 double parseMinutes(const std::string& text)
 {
@@ -212,6 +236,28 @@ std::vector<PlayerGame> loadGameLogs(const std::vector<std::string>& paths)
         }
     }
     return games;
+}
+
+std::vector<SeasonCoverage> summarizeCoverage(const std::vector<PlayerGame>& games)
+{
+    struct Counts {
+        std::set<std::string_view> gameIds;
+        std::size_t rows = 0;
+    };
+
+    std::map<std::string_view, Counts> bySeason;
+    for (const auto& game : games) {
+        auto& counts = bySeason[game.season];
+        counts.gameIds.insert(game.gameId);
+        ++counts.rows;
+    }
+
+    std::vector<SeasonCoverage> coverage;
+    coverage.reserve(bySeason.size());
+    for (const auto& [season, counts] : bySeason) {
+        coverage.push_back({std::string(season), counts.gameIds.size(), counts.rows});
+    }
+    return coverage;
 }
 
 } // namespace nbadb
