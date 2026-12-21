@@ -1,6 +1,8 @@
+import csv
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -84,6 +86,43 @@ class DemoApiTests(unittest.TestCase):
             self.assertEqual(provider.call_count, TRANSLATIONS_PER_MINUTE)
             now.return_value = 160
             self.assertEqual(client.post('/api/search', json=question).status_code, 200)
+
+    def test_player_choices_rank_scoring_and_resume_the_original_query(self):
+        with TemporaryDirectory() as directory:
+            season = Path(directory) / '2023-24.csv'
+            fixture = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
+            with fixture.open(encoding='utf-8', newline='') as source:
+                header, *rows = csv.reader(source)
+            alternate = rows[0].copy()
+            alternate[3:5] = ['9091', 'Ada Bryant']
+            alternate[9] = '10'
+            with season.open('w', encoding='utf-8', newline='') as output:
+                csv.writer(output).writerows([header, *rows, alternate])
+            with patch.dict(os.environ, {'NBADB_DATA_DIR': directory, 'GEMINI_API_KEY': 'placeholder-key'}):
+                client = create_app().test_client()
+
+            filters = {'season': '2023-24', 'venue': 'home', 'opponent': 'BBB'}
+            plan = {'intent': 'threshold_count', 'players': ['Ada'], 'stats': ['pts'], 'at_least': 25, 'filters': filters}
+            question = 'How many 25-point home games did Ada have against BBB in 2023-24?'
+            with patch('nbadb_web.translate', return_value=plan) as provider, patch('nbadb_web.monotonic', return_value=100) as now:
+                response = client.post('/api/search', json={'question': question}).get_json()
+                choice = response['clarification']
+                self.assertEqual(choice['players'], [{'id': 9001, 'name': 'Ada Sample'}, {'id': 9091, 'name': 'Ada Bryant'}])
+                token = choice['token']
+                self.assertEqual(client.post('/api/choose-player', json={'token': token, 'player_id': 9002}).status_code, 422)
+
+                first = client.post('/api/choose-player', json={'token': token, 'player_id': 9001}).get_json()
+                second = client.post('/api/choose-player', json={'token': token, 'player_id': 9091}).get_json()
+                self.assertEqual(first['question'], question)
+                self.assertEqual(first['interpretation']['filters'], filters)
+                self.assertEqual(first['interpretation']['at_least'], 25)
+                self.assertEqual(first['rows'][0][-2:], ['2', '2'])
+                self.assertEqual(second['interpretation']['filters'], filters)
+                self.assertEqual(second['rows'][0][-2:], ['1', '0'])
+                provider.assert_called_once()
+
+                now.return_value = 400
+                self.assertEqual(client.post('/api/choose-player', json={'token': token, 'player_id': 9001}).status_code, 410)
 
     def test_demo_assets_and_headers(self):
         with self.client.get('/') as page:

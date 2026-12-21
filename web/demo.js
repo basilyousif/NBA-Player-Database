@@ -101,7 +101,26 @@ function showResult(data) {
   element('status').textContent = data.rows.length === 0 ? 'No rows match this search.' : '';
 }
 
-async function search(payload, label) {
+function showPlayerChoices(data) {
+  const {token, players} = data.clarification;
+  const buttons = element('choice-buttons');
+  buttons.replaceChildren();
+  element('choice-title').textContent = `Did you mean ${players[0].name}?`;
+  for (const player of players) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'example';
+    const duplicateName = players.some(other => other.id !== player.id && other.name === player.name);
+    button.textContent = duplicateName ? `${player.name} (ID ${player.id})` : player.name;
+    button.addEventListener('click', () => search({token, player_id: player.id}, data.question, '/api/choose-player'));
+    buttons.append(button);
+  }
+  element('status').textContent = '';
+  element('player-choices').hidden = false;
+  buttons.firstElementChild.focus();
+}
+
+async function search(payload, label, path = '/api/search') {
   const requestId = ++activeRequest;
   element('results').setAttribute('aria-busy', 'true');
   for (const button of element('examples').children) button.setAttribute('aria-pressed', String(button.dataset.id === payload.example));
@@ -109,13 +128,16 @@ async function search(payload, label) {
   element('result-title').textContent = label;
   element('result-count').textContent = '';
   element('interpretation').hidden = true;
+  element('player-choices').hidden = true;
   element('table-scroll').hidden = true;
   const status = element('status');
   status.classList.remove('error');
   status.textContent = 'Running the search…';
   try {
-    const data = await json('/api/search', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
-    if (requestId === activeRequest) showResult(data);
+    const data = await json(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+    if (requestId !== activeRequest) return;
+    if (data.clarification) showPlayerChoices(data);
+    else showResult(data);
   } catch (error) {
     if (requestId !== activeRequest) return;
     status.classList.add('error');

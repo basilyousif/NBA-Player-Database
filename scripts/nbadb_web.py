@@ -3,9 +3,11 @@
 import argparse
 from collections import deque
 import csv
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+from secrets import token_urlsafe
 import subprocess
 from threading import Lock
 from time import monotonic
@@ -14,13 +16,15 @@ from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
 from ask_nbadb import DIRECT_QUERY_HINT, ENGINE, ROOT, GeminiServiceError, translate
-from nbadb_query import Catalog, Clarification, QueryError, UnsupportedQuery, engine_command
+from nbadb_query import AmbiguousPlayer, Catalog, Clarification, QueryError, UnsupportedQuery, engine_command
 
 
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
 WEB_ROOT = ROOT / 'web'
 MAX_ROWS = 100
 TRANSLATIONS_PER_MINUTE = 6
+CHOICE_TTL = 300
+MAX_PENDING_CHOICES = 128
 SEASON_FILE = re.compile(r'20[0-9]{2}-[0-9]{2}\.csv')
 
 FIXTURE_EXAMPLES = (
@@ -44,6 +48,16 @@ HISTORICAL_EXAMPLES = (
     ('compare', 'Player comparison', 'Compare Embiid and Jokić on points and assists in 2023-24.',
      {'intent': 'comparison', 'players': ['Joel Embiid', 'Nikola Jokic'], 'stats': ['pts', 'ast']}),
 )
+
+
+@dataclass(frozen=True)
+class PendingChoice:
+    question: str
+    plan: dict
+    choices: dict[int, int]
+    position: int
+    candidates: frozenset[int]
+    expires_at: float
 
 
 def load_paths(data_dir):
@@ -75,11 +89,13 @@ def create_app():
 
     data_dir = os.environ.get('NBADB_DATA_DIR')
     paths = load_paths(data_dir)
-    catalog = Catalog.read(paths)
+    catalog = Catalog.read(paths, collect_scoring=True)
     coverage = read_coverage(paths)
     api_key = os.environ.get('GEMINI_API_KEY', '').strip()
     translation_lock = Lock()
     recent_translations = deque()
+    choice_lock = Lock()
+    pending_choices = {}
     examples = {}
     if '2023-24' in catalog.seasons:
         for example_id, label, question, plan in (HISTORICAL_EXAMPLES if data_dir else FIXTURE_EXAMPLES):
@@ -113,6 +129,52 @@ def create_app():
         return jsonify(dataset='historical' if data_dir else 'fixture', seasons=coverage, can_ask=bool(api_key),
                        examples=[{'id': key, 'label': label, 'question': question}
                                  for key, (label, question, _) in examples.items()])
+
+    def execute_search(question, plan, source, choices):
+        try:
+            command, interpretation = engine_command(plan, catalog, ENGINE, paths, player_choices=choices)
+            header, *rows = csv.reader(run_engine(command).splitlines(), delimiter='\t')
+        except AmbiguousPlayer as error:
+            matches = catalog.ranked_matches(error.matches, plan.get('filters', {}))
+            token = token_urlsafe(24)
+            with choice_lock:
+                now = monotonic()
+                while pending_choices:
+                    oldest = next(iter(pending_choices))
+                    if len(pending_choices) < MAX_PENDING_CHOICES and pending_choices[oldest].expires_at > now:
+                        break
+                    pending_choices.pop(oldest)
+                pending_choices[token] = PendingChoice(question, plan, choices, error.position,
+                                                       frozenset(error.matches), now + CHOICE_TTL)
+            return jsonify(question=question, clarification={
+                'token': token,
+                'players': [{'id': player_id, 'name': name} for player_id, name in matches],
+            })
+        except QueryError as error:
+            return jsonify(error=str(error)), 422
+        except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
+            app.logger.warning('NBAdb could not return a result table.')
+            return jsonify(error='The stats engine could not finish this search. Try again.'), 503
+
+        return jsonify(question=question, source=source, interpretation=interpretation,
+                       columns=header, rows=rows[:MAX_ROWS], total_rows=len(rows))
+
+    @app.post('/api/choose-player')
+    def choose_player():
+        payload = request.get_json(silent=True)
+        if (not isinstance(payload, dict) or payload.keys() != {'token', 'player_id'}
+                or not isinstance(payload['token'], str) or type(payload['player_id']) is not int):
+            return jsonify(error='Choose one of the listed players.'), 400
+        token = payload['token']
+        player_id = payload['player_id']
+        with choice_lock:
+            choice = pending_choices.get(token)
+            if choice is None or choice.expires_at <= monotonic():
+                pending_choices.pop(token, None)
+                return jsonify(error='These choices expired. Run your search again.'), 410
+        if player_id not in choice.candidates:
+            return jsonify(error='Choose one of the listed players.'), 422
+        return execute_search(choice.question, choice.plan, 'gemini', {**choice.choices, choice.position: player_id})
 
     @app.post('/api/search')
     def search():
@@ -159,17 +221,7 @@ def create_app():
         else:
             return jsonify(error='Send one example ID or one question.'), 400
 
-        try:
-            command, interpretation = engine_command(plan, catalog, ENGINE, paths)
-            header, *rows = csv.reader(run_engine(command).splitlines(), delimiter='\t')
-        except (Clarification, UnsupportedQuery, QueryError) as error:
-            return jsonify(error=str(error)), 422
-        except (OSError, subprocess.SubprocessError, ValueError, UnicodeError):
-            app.logger.warning('NBAdb could not return a result table.')
-            return jsonify(error='The stats engine could not finish this search. Try again.'), 503
-
-        return jsonify(question=question, source=source, interpretation=interpretation,
-                       columns=header, rows=rows[:MAX_ROWS], total_rows=len(rows))
+        return execute_search(question, plan, source, {})
 
     @app.errorhandler(413)
     def request_too_large(_error):

@@ -67,6 +67,10 @@ button:disabled { cursor: default; opacity: .65; }
 #status { line-height: 1.5; margin: 16px 24px 20px; color: var(--muted); }
 #status.error { color: #a12d1a; }
 #status:empty { margin: 0; }
+.player-choices { margin: 14px 24px 22px; }
+.player-choices p { margin: 0 0 9px; font-weight: 700; }
+#choice-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.player-choices .example:first-child { color: #8f2b19; background: #f6e6df; border-color: #d9a294; }
 .table-scroll { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 12px 15px; border-top: 1px solid #e6e5db; }
@@ -87,6 +91,6 @@ footer { display: flex; align-items: center; justify-content: space-between; fle
   .coverage { padding: 17px 20px; }
   .coverage dl { margin-top: 12px; padding-top: 10px; }
   .results-header { align-items: start; flex-direction: column; gap: 5px; padding: 17px 16px 0; }
-  .filters, #status { margin-left: 16px; margin-right: 16px; }
+  .filters, #status, .player-choices { margin-left: 16px; margin-right: 16px; }
   th:first-child, td:first-child { padding-left: 16px; }
 }

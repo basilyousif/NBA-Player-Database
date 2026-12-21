@@ -156,6 +156,8 @@ Open `http://127.0.0.1:8080` to use the search page. `GET /api/demo` lists examp
 
 The service starts with the synthetic fixture. Set `NBADB_DATA_DIR` to a directory of normalized `YYYY-YY.csv` season files to use historical data. Sample questions work without credentials. To enable free-text translation, set `GEMINI_API_KEY` in the server environment.
 
+If a name matches several players, the demo lists the matches by total points in the requested seasons. Pick a player to complete the original query with its existing filters. A choice expires after five minutes.
+
 Verify the API with `python -B -m unittest discover -s tests/web -v`.
 
 ### Deploy the standalone demo

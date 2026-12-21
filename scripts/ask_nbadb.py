@@ -42,7 +42,8 @@ after game filters and limit caps the number of rows. Use last for the most rece
 For threshold_count, "40-point games" means at_least 40. "More than 40 points" in one game means at_least 41.
 A strict minimum for an average is not supported. Do not round it or silently change it to an inclusive threshold.
 
-Preserve the named players in request order. Preserve a surname-only request, such as Curry, without guessing a given name.
+Preserve named players in request order. For a single name such as Luka or Curry, keep that name and translate the
+rest of the question so NBAdb can resolve the player.
 Use the stats from the schema. Only one stat is supported for a ranking or threshold count.
 Return {"intent":"clarify"} when the stat, player, or time scope is required but ambiguous.
 Return {"intent":"unsupported"} for team standings, live data, playoffs, advanced rates or shooting percentages,

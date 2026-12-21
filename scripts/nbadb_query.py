@@ -1,6 +1,6 @@
 """Validate a search plan and map it to NBAdb's structured CLI."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 import csv
 import math
@@ -77,6 +77,14 @@ class Clarification(QueryError):
     """A player or query scope needs clarification."""
 
 
+class AmbiguousPlayer(Clarification):
+    def __init__(self, name, matches, position):
+        self.matches = matches
+        self.position = position
+        candidates = ', '.join(sorted(matches.values())[:6])
+        super().__init__(f'Which player did you mean by {name!r}? Matches include {candidates}.')
+
+
 class UnsupportedQuery(QueryError):
     """The requested stats or time period are outside the supported data."""
 
@@ -109,13 +117,17 @@ def calendar_date(value):
 class Catalog:
     names: dict[str, dict[int, str]]
     seasons: dict[str, tuple[str, str]]
+    scoring: dict[int, dict[str, int]] = field(default_factory=dict)
 
     @classmethod
-    def read(cls, paths):
+    def read(cls, paths, *, collect_scoring=False):
         names = {}
         seasons = {}
+        scoring = {}
         cached_names = {}
         required = {'player_id', 'player_name', 'season', 'game_date'}
+        if collect_scoring:
+            required.add('pts')
         for path in paths:
             try:
                 with path.open(encoding='utf-8-sig', newline='') as source:
@@ -132,6 +144,9 @@ class Catalog:
                         if name not in cached_names:
                             cached_names[name] = name_key(name)
                         names.setdefault(cached_names[name], {})[player_id] = name
+                        if collect_scoring:
+                            totals = scoring.setdefault(player_id, {})
+                            totals[season] = totals.get(season, 0) + int(row['pts'])
                         first, last = seasons.get(season, (day, day))
                         seasons[season] = (min(first, day), max(last, day))
             except QueryError:
@@ -144,9 +159,9 @@ class Catalog:
             season_year(season)
             calendar_date(first)
             calendar_date(last)
-        return cls(names, seasons)
+        return cls(names, seasons, scoring)
 
-    def resolve_player(self, name):
+    def resolve_player(self, name, *, position=0, choice=None):
         key = name_key(name)
         matches = self.names.get(key, {})
         if not matches and key in {'steph', 'steph curry', 'sga'}:
@@ -157,10 +172,26 @@ class Catalog:
                        for player_id, label in entries.items()}
         if not matches:
             raise UnsupportedQuery(f'No imported player matches {name!r}. Try the name shown in the game logs.')
+        if choice is not None:
+            if choice not in matches:
+                raise QueryError('Choose one of the listed player matches.')
+            return choice, matches[choice]
         if len(matches) != 1:
-            candidates = ', '.join(sorted(matches.values())[:6])
-            raise Clarification(f'Which player did you mean by {name!r}? Matches include {candidates}.')
+            raise AmbiguousPlayer(name, matches, position)
         return next(iter(matches.items()))
+
+    def ranked_matches(self, matches, filters):
+        exact = filters.get('season', '').strip()
+        start = exact or filters.get('from_season', '').strip() or min(self.seasons)
+        end = exact or filters.get('to_season', '').strip() or max(self.seasons)
+
+        def rank(match):
+            player_id, name = match
+            totals = self.scoring.get(player_id, {})
+            selected = sum(points for season, points in totals.items() if start <= season <= end)
+            return -selected, -sum(totals.values()), name_key(name), player_id
+
+        return sorted(matches.items(), key=rank)
 
     def validate_coverage(self, filters):
         exact = filters.get('season')
@@ -255,10 +286,12 @@ def validated_plan(raw):
     return intent, players, stats, filters, options
 
 
-def engine_command(raw, catalog, engine: Path, paths):
+def engine_command(raw, catalog, engine: Path, paths, *, player_choices=None):
     intent, players, stats, filters, options = validated_plan(raw)
     catalog.validate_coverage(filters)
-    resolved = [catalog.resolve_player(name) for name in players]
+    choices = player_choices or {}
+    resolved = [catalog.resolve_player(name, position=index, choice=choices.get(index))
+                for index, name in enumerate(players)]
     ids = [player_id for player_id, _ in resolved]
     if len(ids) != len(set(ids)):
         raise Clarification('Select distinct players for the comparison.')
