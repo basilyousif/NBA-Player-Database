@@ -146,7 +146,7 @@ def create_app():
                     if len(recent_translations) >= TRANSLATIONS_PER_MINUTE:
                         return jsonify(error='Free-text search reached its minute limit. Try again shortly.'), 429
                     recent_translations.append(now)
-                    plan = translate(question, catalog, api_key, timeout=12, retry_delays=())
+                    plan = translate(question, catalog, api_key, retry_delays=())
                 except GeminiServiceError as error:
                     app.logger.warning('Gemini service: %s', str(error).removesuffix(f' {DIRECT_QUERY_HINT}'))
                     return jsonify(error='Typed search is temporarily unavailable. The examples still work.'), 503
