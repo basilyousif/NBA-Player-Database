@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
 from ask_nbadb import ENGINE, ROOT, translate
@@ -15,6 +15,7 @@ from nbadb_query import Catalog, Clarification, QueryError, UnsupportedQuery, en
 
 
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
+WEB_ROOT = ROOT / 'web'
 MAX_ROWS = 100
 SEASON_FILE = re.compile(r'20[0-9]{2}-[0-9]{2}\.csv')
 
@@ -63,7 +64,7 @@ def read_coverage(paths):
 
 
 def create_app():
-    app = Flask(__name__, static_folder=None)
+    app = Flask(__name__, static_folder=str(WEB_ROOT), static_url_path='/assets')
     app.config['MAX_CONTENT_LENGTH'] = 2048
     if not ENGINE.is_file():
         raise QueryError('Build NBAdb before starting the web demo.')
@@ -82,6 +83,10 @@ def create_app():
             except (Clarification, UnsupportedQuery):
                 continue
             examples[example_id] = (label, question, plan)
+
+    @app.get('/')
+    def index():
+        return send_from_directory(WEB_ROOT, 'index.html')
 
     @app.get('/api/health')
     def health():
