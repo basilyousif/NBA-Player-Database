@@ -31,29 +31,42 @@ MODE_OPTIONS = {
     'threshold_count': {'at_least': '--at-least', 'min_games': '--min-games', 'limit': '--limit'},
     'comparison': {},
 }
-SCHEMA = {
-    'type': 'object',
-    'additionalProperties': False,
-    'required': ['intent'],
-    'properties': {
-        'intent': {'type': 'string', 'enum': [*COMMANDS, 'clarify', 'unsupported']},
-        'players': {'type': 'array', 'items': {'type': 'string'}},
-        'stats': {'type': 'array', 'items': {'type': 'string', 'enum': list(STATS)}},
-        'filters': {
-            'type': 'object', 'additionalProperties': False,
-            'properties': {
-                **{key: {'type': 'string'} for key in FILTER_OPTIONS},
-                'venue': {'type': 'string', 'enum': ['home', 'away']},
-            },
+QUERY_PROPERTIES = {
+    'players': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Requested names in order, or [] for all players.'},
+    'stats': {'type': 'array', 'items': {'type': 'string', 'enum': list(STATS)},
+              'description': 'Requested box-score stats in order, or [] to use the defaults.'},
+    'filters': {
+        'type': 'object', 'additionalProperties': False, 'required': list(FILTER_OPTIONS),
+        'properties': {
+            **{key: {'type': ['string', 'null']} for key in FILTER_OPTIONS},
+            'season': {'type': ['string', 'null'], 'description': 'Exact requested season in YYYY-YY format.'},
+            'venue': {'type': ['string', 'null'], 'description': 'home or away when requested.'},
         },
-        'aggregation': {'type': 'string', 'enum': ['total', 'per-game']},
-        'min_value': {'type': 'number'},
-        'min_games': {'type': 'integer', 'minimum': 1},
-        'limit': {'type': 'integer', 'minimum': 1},
-        'last': {'type': 'integer', 'minimum': 1},
-        'at_least': {'type': 'integer'},
     },
 }
+OPTION_PROPERTIES = {
+    'aggregation': {'type': ['string', 'null'], 'description': 'per-game for averages or total for totals.'},
+    'min_value': {'type': ['number', 'null'], 'description': 'Inclusive minimum for the ranked statistic.'},
+    'min_games': {'type': ['integer', 'null'], 'description': 'Minimum appearances requested, or null for any player.'},
+    'limit': {'type': ['integer', 'null'], 'description': 'Maximum result rows, or null to return all.'},
+    'last': {'type': ['integer', 'null'], 'description': 'Number of newest matching games requested.'},
+    'at_least': {'type': 'integer', 'description': 'Minimum value of the individual game statistic.'},
+}
+
+
+def intent_schema(intent):
+    properties = {'intent': {'type': 'string', 'enum': [intent]}}
+    if intent in MODE_OPTIONS:
+        properties.update(QUERY_PROPERTIES)
+        properties.update({name: OPTION_PROPERTIES[name] for name in MODE_OPTIONS[intent]})
+    return {
+        'type': 'object', 'additionalProperties': False, 'properties': properties,
+        'required': list(properties),
+    }
+
+
+INTENT_SCHEMAS = {intent: intent_schema(intent) for intent in (*COMMANDS, 'clarify', 'unsupported')}
+SCHEMA = {'anyOf': list(INTENT_SCHEMAS.values())}
 
 
 class QueryError(ValueError):

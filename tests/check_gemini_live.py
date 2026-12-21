@@ -61,8 +61,11 @@ def main():
                 warnings.simplefilter('error', getpass.GetPassWarning)
                 key = getpass.getpass('Gemini API key: ').strip()
         for label, question, reference in expected:
-            translated = translate(question, catalog, key)
-            command, interpretation = engine_command(translated, catalog, ENGINE, [args.data])
+            try:
+                translated = translate(question, catalog, key)
+                command, interpretation = engine_command(translated, catalog, ENGINE, [args.data])
+            except QueryError as error:
+                raise QueryError(f'{label}: {error}') from error
             actual = execute(command, direct_env)
             if actual != reference:
                 raise QueryError(f'{label} returned different results from the direct C++ query. {interpretation}')

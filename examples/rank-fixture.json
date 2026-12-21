@@ -1,0 +1,7 @@
+{
+  "intent": "ranking",
+  "stats": ["pts"],
+  "filters": {"season": "2023-24"},
+  "min_games": 3,
+  "min_value": 20
+}

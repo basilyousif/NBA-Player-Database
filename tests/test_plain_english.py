@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.error import HTTPError
 
 
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from ask_nbadb import ENGINE, MODEL, decode_plan, response_plan, translate
-from nbadb_query import Catalog, Clarification, QueryError, UnsupportedQuery, engine_command
+from nbadb_query import Catalog, Clarification, FILTER_OPTIONS, INTENT_SCHEMAS, QueryError, UnsupportedQuery, engine_command
 
 
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
@@ -25,6 +25,16 @@ RANK = {'intent': 'ranking', 'stats': ['pts'], 'min_value': 20, 'min_games': 3,
 
 def gemini_body(plan):
     return {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(plan)}]}}]}
+
+
+def complete_provider_plan(plan):
+    fields = INTENT_SCHEMAS[plan['intent']]['required']
+    complete = dict.fromkeys(fields) | plan
+    if 'filters' in complete:
+        complete['filters'] = dict.fromkeys(FILTER_OPTIONS) | plan.get('filters', {})
+        complete['players'] = plan.get('players', [])
+        complete['stats'] = plan.get('stats', [])
+    return complete
 
 
 def run_engine(command):
@@ -37,7 +47,7 @@ class PlainEnglishTests(unittest.TestCase):
         cls.catalog = Catalog.read([FIXTURE])
 
     def run_translated(self, question, simulated_plan):
-        body = json.dumps(gemini_body(simulated_plan)).encode('utf-8')
+        body = json.dumps(gemini_body(complete_provider_plan(simulated_plan))).encode('utf-8')
         with patch('ask_nbadb.urlopen', return_value=io.BytesIO(body)) as transport:
             plan = translate(question, self.catalog, 'test-placeholder-key')
         request = transport.call_args.args[0]
@@ -45,8 +55,9 @@ class PlainEnglishTests(unittest.TestCase):
         payload = json.loads(request.data)
         context = json.loads(payload['contents'][0]['parts'][0]['text'])
         self.assertEqual(context['question'], question)
-        self.assertEqual(set(context), {'question', 'current_date', 'imported_seasons'})
-        self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
+        self.assertEqual(context['explicit_seasons'], ['2023-24'])
+        self.assertLessEqual(set(context), {'question', 'current_date', 'imported_seasons', 'explicit_seasons', 'ranking_minimum'})
+        self.assertEqual(payload['generationConfig']['responseFormat']['text']['mimeType'], 'APPLICATION_JSON')
         self.assertNotIn('tools', payload)
         self.assertNotIn('test-placeholder-key', request.full_url)
         command, interpretation = engine_command(plan, self.catalog, ENGINE, [FIXTURE])
@@ -116,10 +127,97 @@ class PlainEnglishTests(unittest.TestCase):
     def test_provider_failures_do_not_execute_a_query_or_include_key(self):
         with self.assertRaises(QueryError):
             response_plan({'candidates': [{'finishReason': 'MAX_TOKENS'}]})
-        with patch('ask_nbadb.urlopen', side_effect=HTTPError('https://test.invalid', 429, 'limit', {}, io.BytesIO())):
+        error = HTTPError('https://test.invalid', 429, 'limit', {}, io.BytesIO())
+        with patch('ask_nbadb.urlopen', side_effect=error) as transport:
             with self.assertRaisesRegex(QueryError, 'quota or rate limit') as failure:
                 translate('Who scored the most?', self.catalog, 'test-placeholder-key')
+        transport.assert_called_once()
         self.assertNotIn('test-placeholder-key', str(failure.exception))
+
+    def test_retries_a_temporary_gemini_service_failure(self):
+        unavailable = HTTPError('https://test.invalid', 503, 'unavailable', {}, io.BytesIO())
+        response = io.BytesIO(json.dumps(gemini_body(complete_provider_plan(RANK))).encode('utf-8'))
+        with patch('ask_nbadb.urlopen', side_effect=[unavailable, response]) as transport, patch('ask_nbadb.sleep') as wait:
+            plan = translate('Who averaged at least 20 PPG in 2023-24?', self.catalog, 'test-placeholder-key')
+        self.assertEqual(plan, RANK | {'players': []})
+        self.assertEqual(transport.call_count, 2)
+        wait.assert_called_once_with(2)
+        self.assertTrue(unavailable.closed)
+
+    def test_limits_retries_and_respects_a_server_requested_delay(self):
+        for headers, attempts, waits in (({}, 3, [call(2), call(4)]), ({'Retry-After': '60'}, 1, [])):
+            errors = [HTTPError('https://test.invalid', 503, 'unavailable', headers, io.BytesIO())
+                      for _ in range(attempts)]
+            with self.subTest(headers=headers), patch('ask_nbadb.urlopen', side_effect=errors) as transport, \
+                    patch('ask_nbadb.sleep') as wait:
+                with self.assertRaisesRegex(QueryError, 'temporarily unavailable \\(HTTP 503\\)'):
+                    translate('Who averaged 20 PPG?', self.catalog, 'test-placeholder-key')
+                self.assertEqual(transport.call_count, attempts)
+                self.assertEqual(wait.call_args_list, waits)
+                self.assertTrue(all(error.closed for error in errors))
+
+    def test_gemini_schema_limits_fields_to_the_selected_intent(self):
+        body = json.dumps(gemini_body(complete_provider_plan(RANK))).encode('utf-8')
+        with patch('ask_nbadb.urlopen', return_value=io.BytesIO(body)) as transport:
+            translate('Who averaged 20 PPG?', self.catalog, 'test-placeholder-key')
+        payload = json.loads(transport.call_args.args[0].data)
+        schema = payload['generationConfig']['responseFormat']['text']['schema']
+        self.assertNotIn('type', schema)
+        by_intent = {item['properties']['intent']['enum'][0]: item for item in schema['anyOf']}
+        common = {'intent', 'players', 'stats', 'filters'}
+        self.assertEqual(set(by_intent['ranking']['properties']), common | {'aggregation', 'min_value', 'min_games', 'limit'})
+        self.assertEqual(set(by_intent['game_log']['properties']), common | {'last'})
+        self.assertEqual(set(by_intent['threshold_count']['properties']), common | {'at_least', 'min_games', 'limit'})
+        self.assertEqual(set(by_intent['comparison']['properties']), common)
+        self.assertEqual(set(by_intent['clarify']['properties']), {'intent'})
+        self.assertEqual(set(by_intent['unsupported']['properties']), {'intent'})
+        self.assertTrue(all(not item['additionalProperties'] for item in by_intent.values()))
+        self.assertTrue(all(set(item['required']) == item['properties'].keys() for item in by_intent.values()))
+        filters = by_intent['ranking']['properties']['filters']
+        self.assertEqual(set(filters['required']), set(FILTER_OPTIONS))
+
+    def test_live_ranking_rejects_dropped_season_and_minimum(self):
+        questions = (
+            'Which players averaged at least 25 points per game in 2023-24? Give me all of them.',
+            'List every 2023–24 player at 25 PPG or higher. Include anyone who played.',
+            'Who averaged 25+ PPG in 2023-24?',
+        )
+        ranking = {'intent': 'ranking', 'stats': ['pts'], 'filters': {'season': '2023-24'}, 'min_value': 25}
+        for question in questions:
+            for plan, expected in (
+                ({'intent': 'ranking'}, 'incomplete query'),
+                (complete_provider_plan(ranking | {'filters': {}}), 'missed an explicit season'),
+                (complete_provider_plan(ranking | {'min_value': None}), 'missed the requested per-game minimum'),
+                (complete_provider_plan(ranking | {'min_value': 24}), 'missed the requested per-game minimum'),
+            ):
+                body = json.dumps(gemini_body(plan)).encode('utf-8')
+                with self.subTest(question=question, expected=expected), patch('ask_nbadb.urlopen', return_value=io.BytesIO(body)) as transport:
+                    with self.assertRaisesRegex(QueryError, expected):
+                        translate(question, self.catalog, 'test-placeholder-key')
+                    payload = json.loads(transport.call_args.args[0].data)
+                    context = json.loads(payload['contents'][0]['parts'][0]['text'])
+                    self.assertEqual(context['explicit_seasons'], ['2023-24'])
+                    self.assertEqual(context['ranking_minimum'], 25)
+            body = json.dumps(gemini_body(complete_provider_plan(ranking))).encode('utf-8')
+            with patch('ask_nbadb.urlopen', return_value=io.BytesIO(body)):
+                self.assertEqual(translate(question, self.catalog, 'test-placeholder-key'), ranking | {'players': []})
+
+    def test_bad_request_diagnostics_do_not_display_the_provider_message(self):
+        for status, details, expected in (
+            ('INVALID_ARGUMENT', [{'reason': 'API_KEY_INVALID'}], 'API key is invalid'),
+            ('INVALID_ARGUMENT', [], 'rejected the request parameters'),
+            ('FAILED_PRECONDITION', [], 'unmet project requirement'),
+        ):
+            body = json.dumps({'error': {'status': status, 'details': details, 'message': 'test-placeholder-key'}})
+            error = HTTPError('https://test.invalid', 400, 'Bad Request', {}, io.BytesIO(body.encode('utf-8')))
+            with self.subTest(status=status, details=details), patch('ask_nbadb.urlopen', side_effect=error):
+                with self.assertRaisesRegex(QueryError, expected) as failure:
+                    translate('Who scored the most?', self.catalog, 'test-placeholder-key')
+                self.assertNotIn('test-placeholder-key', str(failure.exception))
+        with patch('ask_nbadb.urlopen') as transport:
+            with self.assertRaisesRegex(QueryError, 'pasted key contains spaces or invalid characters'):
+                translate('Who scored the most?', self.catalog, '\x16')
+            transport.assert_not_called()
 
     def test_structured_cli_runs_without_api_credentials(self):
         env = {key: value for key, value in os.environ.items() if key.upper() != 'GEMINI_API_KEY'}
