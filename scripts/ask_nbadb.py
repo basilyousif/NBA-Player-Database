@@ -5,12 +5,14 @@ from datetime import date
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from nbadb_query import Catalog, Clarification, QueryError, SCHEMA, UnsupportedQuery, engine_command
+from nbadb_query import Catalog, Clarification, INTENT_SCHEMAS, QueryError, SCHEMA, UnsupportedQuery, engine_command
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,11 +27,13 @@ Return only the query object. Do not provide an answer, calculated result, playe
 
 Use ranking for leaders or filtered totals and averages, game_log for one player's individual games,
 threshold_count for how often a player meets a game-level stat threshold, and comparison for two or more players.
-Omit unrelated fields and preserve the order of requested stats. Use imported season labels YYYY-YY and dates YYYY-MM-DD.
+Fill every required field. Use null for unused scalar fields and [] for an unused player or stat list.
+Preserve the order of requested stats. Use season labels YYYY-YY and dates YYYY-MM-DD.
 Date and season bounds are inclusive.
 Venue can be home or away. Use uppercase NBA abbreviations for teams and opponents. Use per-game for PPG/RPG/APG
-and total for explicitly requested totals. For rankings, min_value applies to the selected aggregation,
-and min_games applies after game filters. Use limit for requested top-N output and last for the most recent matching game rows.
+and total for explicitly requested ranking totals. Only rankings accept aggregation and min_value.
+Comparisons already show totals and per-game averages. For rankings and threshold counts, min_games applies
+after game filters and limit caps the number of rows. Use last for the most recent matching game-log rows.
 For threshold_count, "40-point games" means at_least 40. "More than 40 points" in one game means at_least 41.
 A strict minimum for an average is not supported. Do not round it or silently change it to an inclusive threshold.
 
@@ -42,8 +46,10 @@ Use only explicit dates or the given current date to interpret relative times. D
 as the current season. An explicitly requested unavailable season may be translated so NBAdb can explain its coverage.
 Use all imported seasons only when requested. A player's "last N games" without a season means their most recent
 imported games. A missing season on a season-level ranking is ambiguous.
+Use the explicit_seasons and ranking_minimum hints when present. Use filters.season for an exact season.
+Never substitute an all-season ranking or ignore a numeric minimum. "Give me all" means all matching players.
 
-Examples:
+Examples showing the fields with meaningful values (include required null fields in actual output):
 "Who averaged 25 PPG or more in 2023-24?" ->
 {"intent":"ranking","stats":["pts"],"aggregation":"per-game","min_value":25,"filters":{"season":"2023-24"}}
 "Jokic's last two games against the Lakers in 2023-24" ->
@@ -55,6 +61,54 @@ Examples:
 "Which team led the East in 2023-24?" -> {"intent":"unsupported"}
 "Who was the best?" -> {"intent":"clarify"}
 """
+
+SEASON_LABEL = re.compile(r'\b([0-9]{4})\s*[-–—/]\s*([0-9]{4}|[0-9]{2})\b(?!-[0-9])')
+PER_GAME_MINIMUM = re.compile(
+    r'(?:(?:at\s+least|minimum\s+of)\s+(?P<prefix>\d+(?:\.\d+)?)\s*'
+    r'|(?P<plus>\d+(?:\.\d+)?)\+\s*|(?P<suffix>\d+(?:\.\d+)?)\s*)'
+    r'(?:ppg|rpg|apg|(?:points?|rebounds?|assists?)\s+per\s+game)\b(?P<inclusive>\s+or\s+(?:higher|more))?',
+    re.IGNORECASE,
+)
+
+
+def explicit_constraints(question):
+    seasons = []
+    for year, end in SEASON_LABEL.findall(question):
+        next_year = int(year) + 1
+        if int(end) == (next_year if len(end) == 4 else next_year % 100):
+            seasons.append(f'{year}-{next_year % 100:02}')
+    minimums = {float(match['prefix'] or match['plus'] or match['suffix'])
+                for match in PER_GAME_MINIMUM.finditer(question)
+                if match['prefix'] or match['plus'] or match['inclusive']}
+    return sorted(set(seasons)), next(iter(minimums)) if len(minimums) == 1 else None
+
+
+def normalize_translation(plan, seasons, ranking_minimum):
+    intent = plan.get('intent') if isinstance(plan, dict) else None
+    schema = INTENT_SCHEMAS.get(intent) if isinstance(intent, str) else None
+    if schema is None or not set(schema['required']).issubset(plan):
+        raise QueryError('Gemini returned an incomplete query.')
+
+    fields = schema['properties']
+    plan = {key: value for key, value in plan.items()
+            if value is not None or 'null' not in fields.get(key, {}).get('type', ())}
+    if 'filters' not in fields:
+        return plan
+
+    filters = plan.get('filters')
+    filter_fields = fields['filters']['properties']
+    if not isinstance(filters, dict) or not filter_fields.keys() <= filters.keys():
+        raise QueryError('Gemini returned incomplete game filters.')
+    filters = {key: value for key, value in filters.items() if value is not None or key not in filter_fields}
+    plan['filters'] = filters
+    if len(seasons) <= 2 and any(
+            season not in (filters.get('season'), filters.get('from_season'), filters.get('to_season'))
+            for season in seasons):
+        raise QueryError('Gemini missed an explicit season. Try asking again with the season in YYYY-YY format.')
+    if intent == 'ranking' and ranking_minimum is not None and (
+            plan.get('min_value') != ranking_minimum or plan.get('aggregation', 'per-game') != 'per-game'):
+        raise QueryError('Gemini missed the requested per-game minimum. Try asking again with "at least" before the number.')
+    return plan
 
 
 def unique_object(pairs):
@@ -87,31 +141,69 @@ def response_plan(payload):
     return decode_plan(text)
 
 
+def bad_request_message(error):
+    try:
+        body = json.loads(error.read(8192))['error']
+        if any(detail.get('reason') == 'API_KEY_INVALID' for detail in body.get('details', [])):
+            return 'Gemini says the API key is invalid. Copy the key again from Google AI Studio.'
+        if body.get('status') == 'FAILED_PRECONDITION':
+            return 'Gemini reports an unmet project requirement. Check the API project in Google AI Studio.'
+        if body.get('status') == 'INVALID_ARGUMENT':
+            return 'Gemini rejected the request parameters (HTTP 400 INVALID_ARGUMENT).'
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        pass
+    return 'Gemini request failed with HTTP 400.'
+
+
+def request_plan(request):
+    for delay in (2, 4, None):
+        try:
+            with urlopen(request, timeout=30) as response:
+                return response_plan(json.load(response))
+        except HTTPError as error:
+            if error.code != 503 or delay is None or (error.headers and error.headers.get('Retry-After')):
+                raise
+            error.close()
+            sleep(delay)
+
+
 def translate(question, catalog, api_key):
     if not api_key:
         raise QueryError(f'Set GEMINI_API_KEY in this terminal to use Gemini. {DIRECT_QUERY_HINT}')
+    if not api_key.isascii() or not api_key.isprintable() or ' ' in api_key:
+        raise QueryError('The pasted key contains spaces or invalid characters. Copy only the Gemini API key.')
+    seasons, ranking_minimum = explicit_constraints(question)
     context = {'question': question, 'current_date': date.today().isoformat(), 'imported_seasons': catalog.seasons}
+    if seasons:
+        context['explicit_seasons'] = seasons
+    if ranking_minimum is not None:
+        context['ranking_minimum'] = ranking_minimum
     payload = {
         'systemInstruction': {'parts': [{'text': TRANSLATOR_INSTRUCTIONS}]},
         'contents': [{'role': 'user', 'parts': [{'text': json.dumps(context)}]}],
-        'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': SCHEMA,
-                             'maxOutputTokens': 3072},
+        'generationConfig': {
+            'responseFormat': {'text': {'mimeType': 'APPLICATION_JSON', 'schema': SCHEMA}},
+            'maxOutputTokens': 3072,
+        },
     }
     request = Request(ENDPOINT, data=json.dumps(payload).encode('utf-8'),
                       headers={'Content-Type': 'application/json'}, method='POST')
     request.add_unredirected_header('x-goog-api-key', api_key)
     try:
-        with urlopen(request, timeout=30) as response:
-            return response_plan(json.load(response))
+        return normalize_translation(request_plan(request), seasons, ranking_minimum)
     except HTTPError as error:
         code = error.code
-        error.close()
-        if code == 429:
+        if code == 400:
+            message = bad_request_message(error)
+        elif code == 429:
             message = 'Gemini quota or rate limit reached.'
+        elif code == 503:
+            message = 'Gemini is temporarily unavailable (HTTP 503). Try again later.'
         elif code in {401, 403}:
             message = 'Gemini rejected access. Check the key and its project in Google AI Studio.'
         else:
             message = f'Gemini request failed with HTTP {code}.'
+        error.close()
         raise QueryError(f'{message} {DIRECT_QUERY_HINT}') from None
     except (URLError, TimeoutError) as error:
         raise QueryError(f'Could not reach Gemini. {DIRECT_QUERY_HINT}') from error
