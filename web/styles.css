@@ -47,7 +47,7 @@ a { color: inherit; text-underline-offset: .24em; }
   position: absolute;
   inset: 0 0 0 29%;
   z-index: -2;
-  background: url('/assets/basketball-court-blue.webp') right 55% / auto 124% no-repeat;
+  background: url('/assets/basketball-rack.webp') right 55% / auto 124% no-repeat;
 }
 .hero::after {
   content: '';
