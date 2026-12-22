@@ -40,6 +40,21 @@ class DemoApiTests(unittest.TestCase):
         self.assertEqual(results['count']['rows'][0][-2:], ['3', '2'])
         self.assertEqual(results['compare']['columns'], ['metric', 'Ada Sample', 'Example, "Quinn"'])
 
+    def test_local_comparison_defaults_to_points_rebounds_and_assists(self):
+        questions = ('Compare Ada vs Quinn averages in 2023 - 2024 season',
+                     'Compare Ada and Quinn in 2023-24')
+        with patch('nbadb_web.translate') as provider:
+            for question in questions:
+                with self.subTest(question=question):
+                    response = self.client.post('/api/search', json={'question': question})
+                    self.assertEqual(response.status_code, 200)
+                    data = response.get_json()
+                    self.assertEqual(data['source'], 'local')
+                    self.assertEqual(data['interpretation']['stats'], ['pts', 'reb', 'ast'])
+                    self.assertEqual(data['interpretation']['filters'], {'season': '2023-24'})
+                    self.assertEqual(data['columns'], ['metric', 'Ada Sample', 'Example, "Quinn"'])
+        provider.assert_not_called()
+
     def test_exact_example_text_and_unavailable_free_text(self):
         question = self.client.get('/api/demo').get_json()['examples'][0]['question']
         result = self.client.post('/api/search', json={'question': question})

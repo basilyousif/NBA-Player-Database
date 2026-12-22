@@ -20,6 +20,7 @@ const filters = {
 };
 let activeRequest = 0;
 let searchReady = false;
+let pendingQuestion = false;
 
 function fieldLabel(key) {
   if (labels[key]) return labels[key];
@@ -34,8 +35,15 @@ function numericColumn(key) {
 }
 
 async function json(path, options) {
-  const response = await fetch(path, options);
-  const body = await response.json();
+  let response;
+  let body;
+  try {
+    response = await fetch(path, {...options, signal: AbortSignal.timeout(55000)});
+    body = await response.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid response');
+  } catch {
+    throw new Error('NBAdb could not finish this request. Try again shortly.');
+  }
   if (!response.ok) throw new Error(body.error || 'The service could not finish the request.');
   return body;
 }
@@ -142,11 +150,18 @@ function showPlayerChoices(data) {
 }
 
 async function search(payload, label, path = '/api/search') {
+  const typed = typeof payload.question === 'string';
+  if (typed) {
+    if (pendingQuestion) return;
+    pendingQuestion = true;
+    element('submit').disabled = true;
+  }
   const requestId = ++activeRequest;
   element('results').setAttribute('aria-busy', 'true');
   for (const button of element('examples').children) button.setAttribute('aria-pressed', String(button.dataset.id === payload.example));
   element('result-kind').textContent = 'RESULTS';
   element('result-title').textContent = label;
+  if (element('player-choices').contains(document.activeElement)) element('result-title').focus({preventScroll: true});
   element('result-count').textContent = '';
   element('interpretation').hidden = true;
   element('player-choices').hidden = true;
@@ -164,6 +179,10 @@ async function search(payload, label, path = '/api/search') {
     status.classList.add('error');
     status.textContent = error.message;
   } finally {
+    if (typed) {
+      pendingQuestion = false;
+      element('submit').disabled = false;
+    }
     if (requestId === activeRequest) element('results').removeAttribute('aria-busy');
   }
 }
