@@ -245,9 +245,17 @@ std::vector<ThresholdCount> countThresholdGames(const std::vector<PlayerGame>& g
 
 std::vector<ComparedPlayer> comparePlayers(const std::vector<PlayerGame>& games, const ComparisonQuery& query)
 {
-    validateGameFilters(query.filters);
     if (query.filters.playerId || query.playerIds.size() < 2 || query.stats.empty()) {
         throw std::invalid_argument("Select at least two players and one stat for comparison");
+    }
+    return summarizePlayers(games, query);
+}
+
+std::vector<ComparedPlayer> summarizePlayers(const std::vector<PlayerGame>& games, const ComparisonQuery& query)
+{
+    validateGameFilters(query.filters);
+    if (query.filters.playerId || query.playerIds.empty() || query.stats.empty()) {
+        throw std::invalid_argument("Select players by ID and at least one stat");
     }
 
     std::vector<std::size_t> indices;

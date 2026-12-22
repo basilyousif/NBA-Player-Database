@@ -81,5 +81,6 @@ std::vector<const PlayerGame*> findGameLogs(const std::vector<PlayerGame>& games
                                            std::optional<std::size_t> last);
 std::vector<ThresholdCount> countThresholdGames(const std::vector<PlayerGame>& games, const ThresholdQuery& query);
 std::vector<ComparedPlayer> comparePlayers(const std::vector<PlayerGame>& games, const ComparisonQuery& query);
+std::vector<ComparedPlayer> summarizePlayers(const std::vector<PlayerGame>& games, const ComparisonQuery& query);
 
 } // namespace nbadb

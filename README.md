@@ -128,7 +128,7 @@ Run `python tests/test_player_queries.py` after building to verify the filters a
 
 ## Ask in plain English
 
-The Python command sends a question and the imported season windows to Gemini Helium, a model available on the Gemini API free tier. It validates the returned query and prints how the question was interpreted. The C++ executable reads the game logs and calculates the result locally. [Gemini Helium](https://aistudio.google.com/docs/models/gemini-helium) · [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)
+The Python command sends a question and the imported season windows to Gemini 3.1 Flash-Lite, a model available on the Gemini API free tier. It validates the returned query and prints how the question was interpreted. The C++ engine reads the game logs and calculates results, including a player's season totals and per-game averages. [Gemini 3.1 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite) · [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)
 
 Set up your key when you are ready to send a question to Gemini. Build NBAdb and prepare the 2023–24 CSV first. In PowerShell, run the first line below and enter your free-tier AI Studio key at the masked prompt. The key stays in the current terminal's environment. Keep it out of source files and Git.
 
