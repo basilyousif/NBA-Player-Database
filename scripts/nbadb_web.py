@@ -15,7 +15,7 @@ from time import monotonic
 from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
-from ask_nbadb import DIRECT_QUERY_HINT, ENGINE, ROOT, GeminiServiceError, translate
+from ask_nbadb import DIRECT_QUERY_HINT, ENGINE, ROOT, GeminiQuotaError, GeminiServiceError, translate
 from nbadb_query import (
     AmbiguousPlayer, Catalog, Clarification, QueryError, UnsupportedQuery, engine_command, local_search_plan,
 )
@@ -204,7 +204,7 @@ def create_app():
                 source = 'local'
             else:
                 if not api_key:
-                    return jsonify(error='Try a per-game ranking, a game count, or one of the examples.'), 503
+                    return jsonify(error='Try a game log, a ranking, a game count, a comparison, or an example.'), 503
                 if not translation_lock.acquire(blocking=False):
                     return jsonify(error='Another free-text search is running. Try again shortly.'), 429
                 try:
@@ -215,9 +215,13 @@ def create_app():
                         return jsonify(error='Free-text search reached its minute limit. Try again shortly.'), 429
                     recent_translations.append(now)
                     plan = translate(question, catalog, api_key, timeout=TRANSLATION_TIMEOUT, retry_delays=(1,))
+                except GeminiQuotaError:
+                    app.logger.warning('Gemini quota or rate limit reached.')
+                    return jsonify(error='Gemini reached its usage limit. Game logs, rankings, counts, and comparisons '
+                                         'in the example formats still work.'), 429
                 except GeminiServiceError as error:
                     app.logger.warning('Gemini service: %s', str(error).removesuffix(f' {DIRECT_QUERY_HINT}'))
-                    return jsonify(error='Typed search is temporarily unavailable. The examples still work.'), 503
+                    return jsonify(error='Gemini is temporarily unavailable. Try a search in one of the example formats.'), 503
                 except QueryError:
                     app.logger.warning('Gemini returned a query that failed translation checks.')
                     return jsonify(error='Gemini could not translate this question. Try rephrasing or choose an example.'), 422

@@ -6,14 +6,14 @@ Search NBA player stats in plain English with a C++17 engine that calculates res
 
 ## Live demo
 
-Search five regular seasons from **2021–22 through 2025–26**. The 2024–25 snapshot is missing seven games. Pick a built-in example or type a question like these.
+Search six NBA regular seasons from **2020–21 through 2025–26**. Pick a built-in example or type a question like these.
 
-- **Rank players** — Who averaged at least 25 points per game in 2023–24?
-- **Find games** — Show Nikola Jokić’s last two games against the Lakers in 2023–24.
+- **Rank players** — PPG leaders in 2020–21, minimum 40 games.
+- **Find games** — Jokić last 2 road games vs Lakers in 2023–24.
 - **Count games** — How many games did Luka Dončić score at least 30 points in 2023–24?
 - **Compare players** — Compare Joel Embiid and Nikola Jokić on points and assists in 2023–24.
 
-NBAdb handles common typed questions about per-game rankings and game counts directly. Gemini translates other typed questions into filters and stats. The Python server validates the query, and the C++ engine scans local game logs to compute the results. The built-in examples use preset queries.
+NBAdb handles common typed rankings, game logs, game counts, and player comparisons directly. Gemini translates other typed questions into filters and stats. The Python server validates the query, and the C++ engine scans local game logs to compute the results. The built-in examples use preset queries.
 
 ## Quickstart
 
@@ -77,13 +77,14 @@ The import reports 1,230 games and 26,095 player-game rows. Repeat the conversio
 
 | Regular season | Games in snapshot | Player-game rows |
 | --- | ---: | ---: |
+| 2020–21 | 1,080 | 23,054 |
 | 2021–22 | 1,230 | 25,826 |
 | 2022–23 | 1,230 | 25,687 |
 | 2023–24 | 1,230 | 26,095 |
-| 2024–25 | 1,223 | 26,158 |
+| 2024–25 | 1,230 | 26,302 |
 | 2025–26 | 1,230 | 26,648 |
 
-The source documents seven missing games for 2024–25. Treat results from that season as partial until those games can be reconciled.
+The web demo uses [SportsDataverse player game logs](https://github.com/sportsdataverse/sportsdataverse-data/releases/tag/nba_stats_player_game_logs) for 2020–21 and for the seven regular-season games missing from the original 2024–25 snapshot. SportsDataverse reports minutes as whole numbers. To prepare all six seasons locally, run `python -B scripts/prepare_demo_data.py data/local` with PyArrow installed.
 
 Run the importer checks after building with `python tests/test_game_log_import.py`. The checks use synthetic data and Python's standard library.
 
@@ -177,7 +178,7 @@ Verify the API with `python -B -m unittest discover -s tests/web -v`.
 
 ### Deploy the standalone demo
 
-The Docker build compiles C++17, verifies the pinned Parquet downloads by checksum, and converts the five regular seasons for the server. The public demo links to the dataset and labels 2024–25 as partial. Use the dataset for the personal portfolio purpose described in its [dataset card](https://huggingface.co/datasets/cbratkovics/nba-game-logs#provenance).
+The Docker build compiles C++17, verifies the Parquet downloads by checksum, and prepares six regular seasons. The public demo credits both sources. The original snapshot's permitted portfolio use is described in its [dataset card](https://huggingface.co/datasets/cbratkovics/nba-game-logs#provenance).
 
 ```sh
 docker build -t nbadb-demo .

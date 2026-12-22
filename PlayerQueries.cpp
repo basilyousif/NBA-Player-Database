@@ -17,6 +17,11 @@ bool inRange(const std::string& value, const std::optional<std::string>& first,
     return (!first || value >= *first) && (!last || value <= *last);
 }
 
+std::string_view teamCode(std::string_view code)
+{
+    return code == "SAN" ? "SAS" : code;
+}
+
 bool isLater(const PlayerGame& left, const PlayerGame& right)
 {
     return std::tie(left.gameDate, left.gameId) > std::tie(right.gameDate, right.gameId);
@@ -100,8 +105,8 @@ bool matchesGame(const PlayerGame& game, const GameFilters& filters)
     return inRange(game.season, filters.firstSeason, filters.lastSeason) &&
            inRange(game.gameDate, filters.firstDate, filters.lastDate) &&
            (!filters.playerId || game.playerId == *filters.playerId) &&
-           (!filters.team || game.team == *filters.team) &&
-           (!filters.opponent || game.opponent == *filters.opponent) &&
+           (!filters.team || teamCode(game.team) == teamCode(*filters.team)) &&
+           (!filters.opponent || teamCode(game.opponent) == teamCode(*filters.opponent)) &&
            (!filters.home || game.home == *filters.home);
 }
 

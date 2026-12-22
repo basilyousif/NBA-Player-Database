@@ -31,16 +31,53 @@ MODE_OPTIONS = {
     'threshold_count': {'at_least': '--at-least', 'min_games': '--min-games', 'limit': '--limit'},
     'comparison': {},
 }
-LOCAL_STATS = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'ppg': 'pts', 'rpg': 'reb', 'apg': 'ast'}
-LOCAL_SEASON = r' in (?:the )?(?P<year>[0-9]{4})\s*[-–—/]\s*(?P<end>[0-9]{4}|[0-9]{2})(?: regular season| season)?\??'
+LOCAL_STATS = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'ppg': 'pts', 'rpg': 'reb', 'apg': 'ast',
+               'steals': 'stl', 'blocks': 'blk', 'spg': 'stl', 'bpg': 'blk', 'threes': 'fg3m'}
+COUNT_STAT = r'points|rebounds|assists|steals|blocks|threes'
+RATE_STAT = rf'ppg|rpg|apg|spg|bpg|(?:{COUNT_STAT}) per game'
+LOCAL_SEASON = r' in (?:the )?(?P<year>[0-9]{4})\s*[-–—/]\s*(?P<end>[0-9]{4}|[0-9]{2})(?: regular season| season)?'
+MINIMUM_GAMES = r'(?:,? (?:minimum|at least|with at least) (?P<min_games>[0-9]+) games)?'
+LOCAL_NUMBER_WORDS = {word: value for value, word in enumerate(
+    'one two three four five six seven eight nine ten'.split(), start=1)}
+LOCAL_NUMBER = r'[0-9]+|' + '|'.join(LOCAL_NUMBER_WORDS)
 LOCAL_COUNT = re.compile(
-    r'how many (?:(?P<venue>home|away) )?games did (?P<player>.+?) (?:score|have|record|get) '
-    r'at least (?P<minimum>[0-9]+) (?P<stat>points|rebounds|assists)' + LOCAL_SEASON, re.IGNORECASE,
+    rf'how many (?:(?P<venue>home|away|road) )?games did (?P<player>.+?) (?:score|have|record|get) '
+    rf'at least (?P<minimum>[0-9]+) (?P<stat>{COUNT_STAT})' + LOCAL_SEASON, re.IGNORECASE,
+)
+LOCAL_POINT_GAMES = re.compile(
+    r'how many (?P<minimum>[0-9]+)-point (?:(?P<venue>home|away|road) )?games did '
+    r'(?P<player>.+?) (?:have|record)' + LOCAL_SEASON, re.IGNORECASE,
 )
 LOCAL_RANKING = re.compile(
     r'(?:who|which players) averaged at least (?P<minimum>[0-9]+(?:\.[0-9]+)?) '
-    r'(?P<stat>ppg|rpg|apg|(?:points|rebounds|assists) per game)' + LOCAL_SEASON, re.IGNORECASE,
+    rf'(?P<stat>{RATE_STAT})' + LOCAL_SEASON + MINIMUM_GAMES, re.IGNORECASE,
 )
+LOCAL_LEADERS = re.compile(
+    rf'(?:nba )?(?P<stat>{RATE_STAT}) leaders' + LOCAL_SEASON + MINIMUM_GAMES, re.IGNORECASE,
+)
+LOCAL_LOG = re.compile(
+    rf'(?:show )?(?P<player>.+?)(?:[’\']s)? last (?P<last>{LOCAL_NUMBER}) '
+    r'(?:(?P<venue>home|away|road) )?games(?: (?:against|vs\.?|versus) (?:the )?(?P<opponent>.+?))?'
+    + f'(?:{LOCAL_SEASON})?', re.IGNORECASE,
+)
+LOCAL_COMPARE = re.compile(
+    rf'compare (?P<first>.+?) (?:and|vs\.?|versus) (?P<second>.+?) on '
+    rf'(?P<stats>(?:{COUNT_STAT})(?:(?:, |,? and )(?:{COUNT_STAT}))*)' + LOCAL_SEASON, re.IGNORECASE,
+)
+NBA_TEAM_NAMES = (
+    ('ATL', 'Atlanta', 'Hawks'), ('BOS', 'Boston', 'Celtics'), ('BKN', 'Brooklyn', 'Nets'),
+    ('CHA', 'Charlotte', 'Hornets'), ('CHI', 'Chicago', 'Bulls'), ('CLE', 'Cleveland', 'Cavaliers'),
+    ('DAL', 'Dallas', 'Mavericks'), ('DEN', 'Denver', 'Nuggets'), ('DET', 'Detroit', 'Pistons'),
+    ('GSW', 'Golden State', 'Warriors'), ('HOU', 'Houston', 'Rockets'), ('IND', 'Indiana', 'Pacers'),
+    ('LAC', 'Los Angeles', 'Clippers'), ('LAL', 'Los Angeles', 'Lakers'), ('MEM', 'Memphis', 'Grizzlies'),
+    ('MIA', 'Miami', 'Heat'), ('MIL', 'Milwaukee', 'Bucks'), ('MIN', 'Minnesota', 'Timberwolves'),
+    ('NOP', 'New Orleans', 'Pelicans'), ('NYK', 'New York', 'Knicks'), ('OKC', 'Oklahoma City', 'Thunder'),
+    ('ORL', 'Orlando', 'Magic'), ('PHI', 'Philadelphia', '76ers'), ('PHX', 'Phoenix', 'Suns'),
+    ('POR', 'Portland', 'Trail Blazers'), ('SAC', 'Sacramento', 'Kings'), ('SAS', 'San Antonio', 'Spurs'),
+    ('TOR', 'Toronto', 'Raptors'), ('UTA', 'Utah', 'Jazz'), ('WAS', 'Washington', 'Wizards'),
+)
+NBA_TEAM_CODES = {alias.casefold(): code for code, city, nickname in NBA_TEAM_NAMES
+                  for alias in (nickname, f'{city} {nickname}')}
 QUERY_PROPERTIES = {
     'players': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Requested names in order, or [] for all players.'},
     'stats': {'type': 'array', 'items': {'type': 'string', 'enum': list(STATS)},
@@ -239,27 +276,54 @@ class Catalog:
 
 
 def local_search_plan(question, catalog):
-    question = ' '.join(question.split())
-    count = LOCAL_COUNT.fullmatch(question)
-    match = count or LOCAL_RANKING.fullmatch(question)
-    if not match:
+    question = ' '.join(question.split()).rstrip('?.').rstrip()
+    for expression, intent in ((LOCAL_COUNT, 'threshold_count'), (LOCAL_POINT_GAMES, 'threshold_count'),
+                               (LOCAL_RANKING, 'ranking'), (LOCAL_LEADERS, 'ranking'),
+                               (LOCAL_LOG, 'game_log'), (LOCAL_COMPARE, 'comparison')):
+        match = expression.fullmatch(question)
+        if match:
+            break
+    else:
         return None
-    year, end = match.group('year', 'end')
-    next_year = int(year) + 1
-    if int(end) != (next_year if len(end) == 4 else next_year % 100):
-        return None
-    filters = {'season': f'{year}-{next_year % 100:02d}'}
-    stats = [LOCAL_STATS[match['stat'].lower().split()[0]]]
-    if count:
-        player = count['player']
-        if not catalog.matching_players(player):
+
+    parts = match.groupdict()
+    filters = {}
+    if parts['year']:
+        year, end = parts['year'], parts['end']
+        next_year = int(year) + 1
+        if int(end) != (next_year if len(end) == 4 else next_year % 100):
             return None
-        if count['venue']:
-            filters['venue'] = count['venue'].lower()
-        return {'intent': 'threshold_count', 'players': [player], 'stats': stats,
-                'at_least': int(count['minimum']), 'filters': filters}
-    return {'intent': 'ranking', 'stats': stats, 'aggregation': 'per-game',
-            'min_value': float(match['minimum']), 'filters': filters}
+        filters['season'] = f'{year}-{next_year % 100:02d}'
+    if venue := parts.get('venue'):
+        filters['venue'] = 'away' if venue.casefold() == 'road' else venue.casefold()
+    if opponent := parts.get('opponent'):
+        key = name_key(opponent)
+        code = NBA_TEAM_CODES.get(key, key.upper() if re.fullmatch(r'[a-z]{3}', key) else None)
+        if code is None:
+            return None
+        filters['opponent'] = code
+
+    players = ([parts['first'], parts['second']] if intent == 'comparison' else
+               [parts['player']] if 'player' in parts else [])
+    if any(not catalog.matching_players(player) for player in players):
+        return None
+    plan = {'intent': intent, 'filters': filters, 'players': players}
+    if intent == 'game_log':
+        last = parts['last'].casefold()
+        plan['last'] = int(last) if last.isdecimal() else LOCAL_NUMBER_WORDS[last]
+    elif intent == 'comparison':
+        plan['stats'] = [LOCAL_STATS[stat] for stat in re.split(r',? and |, ', parts['stats'].casefold())]
+    else:
+        plan['stats'] = [LOCAL_STATS[parts.get('stat', 'points').casefold().split()[0]]]
+        if intent == 'threshold_count':
+            plan['at_least'] = int(parts['minimum'])
+        else:
+            plan['aggregation'] = 'per-game'
+            if minimum := parts.get('minimum'):
+                plan['min_value'] = float(minimum)
+            if min_games := parts.get('min_games'):
+                plan['min_games'] = int(min_games)
+    return plan
 
 
 def checked_text(value, label):
