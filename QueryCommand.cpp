@@ -118,7 +118,7 @@ QueryArguments parseArguments(QueryMode mode, int argc, char* const argv[])
     }
     if (args.stats.empty()) {
         args.stats.push_back(BoxStat::points);
-        if (mode == QueryMode::gameLog || mode == QueryMode::comparison) {
+        if (mode == QueryMode::gameLog || mode == QueryMode::comparison || mode == QueryMode::playerSummary) {
             args.stats.push_back(BoxStat::rebounds);
             args.stats.push_back(BoxStat::assists);
         }
@@ -298,7 +298,7 @@ void showThresholdCounts(QueryArguments& args, const std::vector<PlayerGame>& ga
     }
 }
 
-void showComparison(QueryArguments& args, const std::vector<PlayerGame>& games)
+void showPlayerStats(QueryMode mode, QueryArguments& args, const std::vector<PlayerGame>& games)
 {
     rejectUnknownOptions(args.options);
     ComparisonQuery query;
@@ -307,7 +307,10 @@ void showComparison(QueryArguments& args, const std::vector<PlayerGame>& games)
     for (const auto& selector : args.players) {
         query.playerIds.push_back(resolve(selector, games));
     }
-    const auto comparison = comparePlayers(games, query);
+    if (mode == QueryMode::playerSummary && query.playerIds.size() != 1) {
+        throw std::invalid_argument("Choose one player for a summary");
+    }
+    const auto comparison = mode == QueryMode::playerSummary ? summarizePlayers(games, query) : comparePlayers(games, query);
     reportCoverage(games, args.filters);
 
     std::cout << "metric";
@@ -350,7 +353,7 @@ int runQueryCommand(QueryMode mode, int argc, char* const argv[])
     try {
         auto args = parseArguments(mode, argc, argv);
         const auto games = loadGameLogs(args.paths);
-        if (mode != QueryMode::comparison && !args.players.empty()) {
+        if (mode != QueryMode::comparison && mode != QueryMode::playerSummary && !args.players.empty()) {
             args.filters.playerId = resolve(args.players.front(), games);
         }
         switch (mode) {
@@ -364,7 +367,8 @@ int runQueryCommand(QueryMode mode, int argc, char* const argv[])
             showThresholdCounts(args, games);
             break;
         case QueryMode::comparison:
-            showComparison(args, games);
+        case QueryMode::playerSummary:
+            showPlayerStats(mode, args, games);
             break;
         }
     } catch (const std::exception& error) {

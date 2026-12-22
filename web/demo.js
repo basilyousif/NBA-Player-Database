@@ -13,7 +13,8 @@ const labels = {
   rank: 'Rank', player: 'Player', games: 'Games', qualifying_games: 'Qualifying games',
   game_date: 'Date', team: 'Team', opponent: 'Opponent', venue: 'Venue', minutes: 'Minutes', metric: 'Stat', ...stats
 };
-const types = {ranking: 'Ranking', game_log: 'Game log', threshold_count: 'Threshold count', comparison: 'Player comparison'};
+const types = {ranking: 'Ranking', game_log: 'Game log', threshold_count: 'Threshold count',
+  comparison: 'Player comparison', player_summary: 'Player totals and averages'};
 const filters = {
   season: 'Season', from_season: 'From season', to_season: 'To season',
   from_date: 'From', to_date: 'Through', team: 'Team', opponent: 'Opponent', venue: 'Venue',
@@ -66,6 +67,16 @@ function showCoverage(demo) {
 function resultSummary(data) {
   if (!data.rows.length) return 'No rows match this search.';
   const plan = data.interpretation;
+  if (plan.intent === 'player_summary') {
+    const player = data.columns[1];
+    const values = Object.fromEntries(data.rows);
+    if (values.games === '0') return `${player} had no appearances matching these filters.`;
+    const stat = plan.stats[0];
+    const totals = `${number.format(Number(values[`total_${stat}`]))} ${stats[stat].toLowerCase()}`;
+    const averages = plan.stats.map(key => `${values[`${key}_per_game`]} ${stats[key].toLowerCase()}`);
+    const perGame = new Intl.ListFormat('en-US', {type: 'conjunction'}).format(averages);
+    return `${player} recorded ${totals} in ${values.games} games and averaged ${perGame} per game.`;
+  }
   const first = Object.fromEntries(data.columns.map((key, index) => [key, data.rows[0][index]]));
   if (plan.intent === 'threshold_count' && plan.players?.length === 1) {
     const stat = stats[plan.stats[0]].toLowerCase();
@@ -85,14 +96,15 @@ function resultSummary(data) {
 
 function showResult(data) {
   const plan = data.interpretation;
-  const comparison = plan.intent === 'comparison';
+  const playerStats = plan.intent === 'comparison' || plan.intent === 'player_summary';
   element('result-kind').textContent = types[data.interpretation.intent].toUpperCase();
   element('result-title').textContent = data.question;
   const shown = data.rows.length;
   const total = data.total_rows;
   const count = shown === total ? `${number.format(total)} ${total === 1 ? 'row' : 'rows'}` :
     `${number.format(shown)} of ${number.format(total)} rows`;
-  element('result-count').textContent = comparison ? `${data.columns.length - 1} players` : count;
+  element('result-count').textContent = plan.intent === 'player_summary' ? '' :
+    playerStats ? `${data.columns.length - 1} players` : count;
 
   const applied = Object.entries(plan.filters).map(([key, value]) =>
     `${filters[key]} ${key.includes('season') ? seasonLabel(value) : value}`);
@@ -111,19 +123,19 @@ function showResult(data) {
   for (const {key} of columns) {
     const cell = document.createElement('th');
     cell.scope = 'col';
-    cell.textContent = comparison && key !== 'metric' ? key : fieldLabel(key);
-    cell.classList.toggle('numeric', !comparison && numericColumn(key));
+    cell.textContent = playerStats && key !== 'metric' ? key : fieldLabel(key);
+    cell.classList.toggle('numeric', !playerStats && numericColumn(key));
     header.append(cell);
   }
   const rows = table.createTBody();
   for (const values of data.rows) {
-    if (comparison && values[0] === 'player_id') continue;
+    if (playerStats && values[0] === 'player_id') continue;
     const row = rows.insertRow();
     for (const {key, index} of columns) {
       const cell = row.insertCell();
       cell.textContent = key === 'metric' ? fieldLabel(values[index]) : values[index];
       cell.classList.toggle('player', key === 'player');
-      cell.classList.toggle('numeric', numericColumn(key) || (comparison && key !== 'metric'));
+      cell.classList.toggle('numeric', numericColumn(key) || (playerStats && key !== 'metric'));
     }
   }
   element('table-scroll').hidden = data.rows.length === 0;

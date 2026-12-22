@@ -18,6 +18,7 @@ COMMANDS = {
     'game_log': '--game-log',
     'threshold_count': '--count-games',
     'comparison': '--compare-players',
+    'player_summary': '--player-summary',
 }
 FILTER_OPTIONS = {
     'season': '--season', 'from_season': '--from-season', 'to_season': '--to-season',
@@ -30,6 +31,7 @@ MODE_OPTIONS = {
     'game_log': {'last': '--last'},
     'threshold_count': {'at_least': '--at-least', 'min_games': '--min-games', 'limit': '--limit'},
     'comparison': {},
+    'player_summary': {},
 }
 LOCAL_STATS = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'ppg': 'pts', 'rpg': 'reb', 'apg': 'ast',
                'steals': 'stl', 'blocks': 'blk', 'spg': 'stl', 'bpg': 'blk', 'threes': 'fg3m'}
@@ -64,6 +66,9 @@ LOCAL_COMPARE = re.compile(
     rf'compare (?P<first>.+?) (?:and|vs\.?|versus) (?P<second>.+?)(?: averages| on '
     rf'(?P<stats>(?:{COUNT_STAT})(?:(?:, |,? and )(?:{COUNT_STAT}))*))?' + LOCAL_SEASON, re.IGNORECASE,
 )
+PLAYER_ALIASES = {'steph': 'stephen curry', 'steph curry': 'stephen curry',
+                  'sga': 'shai gilgeous alexander', 'gianni': 'giannis antetokounmpo'}
+SUMMARY_STATS = ('pts', 'reb', 'ast')
 NBA_TEAM_NAMES = (
     ('ATL', 'Atlanta', 'Hawks'), ('BOS', 'Boston', 'Celtics'), ('BKN', 'Brooklyn', 'Nets'),
     ('CHA', 'Charlotte', 'Hornets'), ('CHI', 'Chicago', 'Bulls'), ('CLE', 'Cleveland', 'Cavaliers'),
@@ -211,9 +216,10 @@ class Catalog:
     def matching_players(self, name):
         key = name_key(name)
         matches = self.names.get(key, {})
-        if not matches and key in {'steph', 'steph curry', 'sga'}:
-            alias = {'steph': 'stephen curry', 'steph curry': 'stephen curry', 'sga': 'shai gilgeous alexander'}
-            matches = self.names.get(alias[key], {})
+        if matches:
+            return matches
+        key = name_key(re.sub(r"[’']s$", '', name.strip(), flags=re.IGNORECASE))
+        matches = self.names.get(PLAYER_ALIASES.get(key, key), {})
         if not matches and key and ' ' not in key:
             matches = {player_id: label for full, entries in self.names.items() if key in full.split()
                        for player_id, label in entries.items()}
@@ -357,7 +363,8 @@ def validated_plan(raw):
     if not isinstance(players, list) or not isinstance(stats, list):
         raise QueryError('Players and stats must be arrays.')
     players = [checked_text(name, 'a player name') for name in players]
-    if ((intent == 'comparison' and len(players) < 2) or (intent == 'game_log' and len(players) != 1)
+    if ((intent == 'comparison' and len(players) < 2)
+            or (intent in {'game_log', 'player_summary'} and len(players) != 1)
             or (intent in {'ranking', 'threshold_count'} and len(players) > 1)):
         raise QueryError(f'Wrong number of players for {intent}.')
     if any(not isinstance(stat, str) or stat not in STATS for stat in stats):
@@ -410,7 +417,8 @@ def engine_command(raw, catalog, engine: Path, paths, *, player_choices=None):
         command.extend((MODE_OPTIONS[intent][key], str(value)))
 
     interpretation = {'intent': intent, 'filters': filters, **options}
-    interpretation['stats'] = stats or (['pts', 'reb', 'ast'] if intent in {'game_log', 'comparison'} else ['pts'])
+    interpretation['stats'] = stats or (list(SUMMARY_STATS)
+                                        if intent in {'game_log', 'comparison', 'player_summary'} else ['pts'])
     if resolved:
         interpretation['players'] = [{'id': player_id, 'name': name} for player_id, name in resolved]
     if intent == 'ranking':

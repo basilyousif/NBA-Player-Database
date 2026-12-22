@@ -348,12 +348,15 @@ int main(int argc, char* argv[])
         if (command == "--compare-players") {
             return nbadb::runQueryCommand(nbadb::QueryMode::comparison, argc - 2, argv + 2);
         }
+        if (command == "--player-summary") {
+            return nbadb::runQueryCommand(nbadb::QueryMode::playerSummary, argc - 2, argv + 2);
+        }
     }
     if (argc != 2) {
         std::cerr << "Usage: " << argv[0] << " <player-file>\n"
                   << "       " << argv[0] << " --import-game-logs <csv-file> [<csv-file> ...]\n"
                   << "       " << argv[0] << " <query-command> <csv-file> [<csv-file> ...] [options]\n"
-                  << "Query commands: --rank-players, --game-log, --count-games, --compare-players\n";
+                  << "Query commands: --rank-players, --game-log, --count-games, --compare-players, --player-summary\n";
         return EXIT_FAILURE;
     }
 

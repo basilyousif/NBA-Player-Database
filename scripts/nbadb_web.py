@@ -215,8 +215,8 @@ def create_app():
                         return jsonify(error='Free-text search reached its minute limit. Try again shortly.'), 429
                     recent_translations.append(now)
                     plan = translate(question, catalog, api_key, timeout=TRANSLATION_TIMEOUT, retry_delays=(1,))
-                except GeminiQuotaError:
-                    app.logger.warning('Gemini quota or rate limit reached.')
+                except GeminiQuotaError as error:
+                    app.logger.warning('%s: %s', 'Gemini quota', str(error).removesuffix(f' {DIRECT_QUERY_HINT}'))
                     return jsonify(error='Gemini reached its usage limit. Game logs, rankings, counts, and comparisons '
                                          'in the example formats still work.'), 429
                 except GeminiServiceError as error:

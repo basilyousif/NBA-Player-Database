@@ -57,7 +57,7 @@ class PlainEnglishTests(unittest.TestCase):
         self.assertEqual(context['question'], question)
         self.assertEqual(context['explicit_seasons'], ['2023-24'])
         self.assertLessEqual(set(context), {'question', 'current_date', 'imported_seasons', 'explicit_seasons', 'ranking_minimum'})
-        self.assertEqual(payload['generationConfig']['responseFormat']['text']['mimeType'], 'APPLICATION_JSON')
+        self.assertEqual(payload['generationConfig']['responseMimeType'], 'application/json')
         self.assertNotIn('tools', payload)
         self.assertNotIn('test-placeholder-key', request.full_url)
         command, interpretation = engine_command(plan, self.catalog, ENGINE, [FIXTURE])
@@ -94,6 +94,18 @@ class PlainEnglishTests(unittest.TestCase):
         })
         self.assertEqual(rows[1:], [['player_id', '9002', '9001'], ['games', '1', '3'],
                                     ['total_ast', '5', '17'], ['ast_per_game', '5.0', '5.7']])
+
+    def test_gemini_can_request_one_players_totals_and_averages(self):
+        rows, interpretation = self.run_translated('How many points did Ada have in 2023-2024 and what were Ada’s averages?', {
+            'intent': 'player_summary', 'players': ['Ada’s'], 'stats': ['pts', 'reb', 'ast'],
+            'filters': {'season': '2023-24'},
+        })
+        self.assertEqual(rows[0], ['metric', 'Ada Sample'])
+        totals = dict(rows[1:])
+        self.assertEqual([totals[key] for key in ('total_pts', 'pts_per_game', 'ast_per_game')], ['60', '20.0', '5.7'])
+        self.assertEqual(interpretation['players'][0]['id'], 9001)
+        historical = Catalog({'giannis antetokounmpo': {203507: 'Giannis Antetokounmpo'}}, self.catalog.seasons)
+        self.assertEqual(historical.resolve_player('Gianni’s'), (203507, 'Giannis Antetokounmpo'))
 
     def test_ambiguity_and_unavailable_data_are_reported_before_execution(self):
         ambiguous = Catalog({'stephen curry': {1: 'Stephen Curry'}, 'seth curry': {2: 'Seth Curry'}},
@@ -134,6 +146,17 @@ class PlainEnglishTests(unittest.TestCase):
         transport.assert_called_once()
         self.assertNotIn('test-placeholder-key', str(failure.exception))
 
+    def test_daily_quota_is_identified_without_exposing_provider_details(self):
+        response = {'error': {'details': [{'@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                                           'violations': [{'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+                                                           'subject': 'private-project-identifier'}]}]}}
+        error = HTTPError('https://test.invalid', 429, 'limit', {}, io.BytesIO(json.dumps(response).encode('utf-8')))
+        with patch('ask_nbadb.urlopen', side_effect=error) as transport:
+            with self.assertRaisesRegex(QueryError, 'daily quota reached') as failure:
+                translate('Who scored the most?', self.catalog, 'test-placeholder-key')
+        transport.assert_called_once()
+        self.assertNotIn('private-project-identifier', str(failure.exception))
+
     def test_retries_a_temporary_gemini_service_failure(self):
         unavailable = HTTPError('https://test.invalid', 503, 'unavailable', {}, io.BytesIO())
         response = io.BytesIO(json.dumps(gemini_body(complete_provider_plan(RANK))).encode('utf-8'))
@@ -161,7 +184,7 @@ class PlainEnglishTests(unittest.TestCase):
         with patch('ask_nbadb.urlopen', return_value=io.BytesIO(body)) as transport:
             translate('Who averaged 20 PPG?', self.catalog, 'test-placeholder-key')
         payload = json.loads(transport.call_args.args[0].data)
-        schema = payload['generationConfig']['responseFormat']['text']['schema']
+        schema = payload['generationConfig']['responseJsonSchema']
         self.assertNotIn('type', schema)
         by_intent = {item['properties']['intent']['enum'][0]: item for item in schema['anyOf']}
         common = {'intent', 'players', 'stats', 'filters'}
@@ -169,6 +192,7 @@ class PlainEnglishTests(unittest.TestCase):
         self.assertEqual(set(by_intent['game_log']['properties']), common | {'last'})
         self.assertEqual(set(by_intent['threshold_count']['properties']), common | {'at_least', 'min_games', 'limit'})
         self.assertEqual(set(by_intent['comparison']['properties']), common)
+        self.assertEqual(set(by_intent['player_summary']['properties']), common)
         self.assertEqual(set(by_intent['clarify']['properties']), {'intent'})
         self.assertEqual(set(by_intent['unsupported']['properties']), {'intent'})
         self.assertTrue(all(not item['additionalProperties'] for item in by_intent.values()))
