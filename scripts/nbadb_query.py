@@ -170,17 +170,20 @@ class Catalog:
     names: dict[str, dict[int, str]]
     seasons: dict[str, tuple[str, str]]
     scoring: dict[int, dict[str, int]] = field(default_factory=dict)
+    file_seasons: dict[Path, set[str]] = field(default_factory=dict)
 
     @classmethod
     def read(cls, paths, *, collect_scoring=False):
         names = {}
         seasons = {}
         scoring = {}
+        file_seasons = {}
         cached_names = {}
         required = {'player_id', 'player_name', 'season', 'game_date'}
         if collect_scoring:
             required.add('pts')
         for path in paths:
+            recorded_seasons = file_seasons.setdefault(path, set())
             try:
                 with path.open(encoding='utf-8-sig', newline='') as source:
                     rows = csv.DictReader(source, strict=True)
@@ -193,6 +196,7 @@ class Catalog:
                         day = row['game_date']
                         if player_id <= 0 or not name or not season or not day:
                             raise ValueError('Missing player, season, or game date')
+                        recorded_seasons.add(season)
                         if name not in cached_names:
                             cached_names[name] = name_key(name)
                         names.setdefault(cached_names[name], {})[player_id] = name
@@ -211,7 +215,18 @@ class Catalog:
             season_year(season)
             calendar_date(first)
             calendar_date(last)
-        return cls(names, seasons, scoring)
+        return cls(names, seasons, scoring, file_seasons)
+
+    def files_for_seasons(self, paths, filters):
+        exact = filters.get('season')
+        first = exact or filters.get('from_season')
+        last = exact or filters.get('to_season')
+        if not (first or last) or any(path not in self.file_seasons for path in paths):
+            return paths
+        start = first or min(self.seasons)
+        end = last or max(self.seasons)
+        return [path for path in paths
+                if any(start <= season <= end for season in self.file_seasons[path])] or paths
 
     def matching_players(self, name):
         key = name_key(name)
@@ -396,7 +411,7 @@ def validated_plan(raw):
     return intent, players, stats, filters, options
 
 
-def engine_command(raw, catalog, engine: Path, paths, *, player_choices=None):
+def engine_command(raw, catalog, engine: Path, paths, *, player_choices=None, restrict_season_files=False):
     intent, players, stats, filters, options = validated_plan(raw)
     catalog.validate_coverage(filters)
     choices = player_choices or {}
@@ -406,6 +421,9 @@ def engine_command(raw, catalog, engine: Path, paths, *, player_choices=None):
     if len(ids) != len(set(ids)):
         raise Clarification('Select distinct players for the comparison.')
 
+    # Comparisons and summaries use the full catalog for player labels when no games match.
+    if restrict_season_files and intent not in {'comparison', 'player_summary'}:
+        paths = catalog.files_for_seasons(paths, filters)
     command = [str(engine.resolve()), COMMANDS[intent], *(str(path.resolve()) for path in paths)]
     for player_id in ids:
         command.extend(('--player-id', str(player_id)))

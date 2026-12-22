@@ -2,6 +2,7 @@
 
 import argparse
 from collections import deque
+from contextlib import contextmanager
 import csv
 from dataclasses import dataclass
 import os
@@ -10,9 +11,9 @@ import re
 from secrets import token_urlsafe
 import subprocess
 from threading import Lock
-from time import monotonic
+from time import monotonic, perf_counter
 
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, g, jsonify, request, send_from_directory
 from waitress import serve
 
 from ask_nbadb import DIRECT_QUERY_HINT, ENGINE, ROOT, GeminiQuotaError, GeminiServiceError, translate
@@ -79,6 +80,15 @@ def run_engine(command):
                           encoding='utf-8', check=True, timeout=15).stdout
 
 
+@contextmanager
+def time_search_step(step):
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        g.setdefault('search_timings', {})[step] = (perf_counter() - start) * 1000
+
+
 def read_coverage(paths):
     output = run_engine([str(ENGINE), '--import-game-logs', *(str(path.resolve()) for path in paths)])
     return [{'season': row['Season'], 'games': int(row['Games']), 'rows': int(row['Player-game rows'])}
@@ -122,6 +132,9 @@ def create_app():
         response.headers['X-Content-Type-Options'] = 'nosniff'
         if request.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'
+        timings = g.get('search_timings')
+        if timings:
+            response.headers['Server-Timing'] = ', '.join(f'{step};dur={ms:.1f}' for step, ms in timings.items())
         return response
 
     @app.get('/api/health')
@@ -136,8 +149,10 @@ def create_app():
 
     def execute_search(question, plan, source, choices):
         try:
-            command, interpretation = engine_command(plan, catalog, ENGINE, paths, player_choices=choices)
-            header, *rows = csv.reader(run_engine(command).splitlines(), delimiter='\t')
+            command, interpretation = engine_command(plan, catalog, ENGINE, paths, player_choices=choices,
+                                                     restrict_season_files=True)
+            with time_search_step('engine'):
+                header, *rows = csv.reader(run_engine(command).splitlines(), delimiter='\t')
         except AmbiguousPlayer as error:
             matches = catalog.ranked_matches(error.matches, plan.get('filters', {}))
             token = token_urlsafe(24)
@@ -214,7 +229,8 @@ def create_app():
                     if len(recent_translations) >= TRANSLATIONS_PER_MINUTE:
                         return jsonify(error='Free-text search reached its minute limit. Try again shortly.'), 429
                     recent_translations.append(now)
-                    plan = translate(question, catalog, api_key, timeout=TRANSLATION_TIMEOUT, retry_delays=(1,))
+                    with time_search_step('gemini'):
+                        plan = translate(question, catalog, api_key, timeout=TRANSLATION_TIMEOUT, retry_delays=(1,))
                 except GeminiQuotaError as error:
                     app.logger.warning('%s: %s', 'Gemini quota', str(error).removesuffix(f' {DIRECT_QUERY_HINT}'))
                     return jsonify(error='Gemini reached its usage limit. Game logs, rankings, counts, and comparisons '

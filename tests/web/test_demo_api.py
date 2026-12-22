@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
-from nbadb_web import TRANSLATIONS_PER_MINUTE, create_app
+from nbadb_web import TRANSLATIONS_PER_MINUTE, create_app, run_engine
 from nbadb_query import FILTER_OPTIONS, QueryError
 
 
@@ -71,7 +71,42 @@ class DemoApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()['source'], 'gemini')
         self.assertEqual(response.get_json()['rows'][0][2], 'Ada Sample')
+        self.assertRegex(response.headers['Server-Timing'], r'^gemini;dur=\d+\.\d, engine;dur=\d+\.\d$')
         self.assertNotIn('placeholder-key', response.get_data(as_text=True))
+
+    def test_season_filters_read_matching_files_and_keep_players_without_games(self):
+        fixture = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
+        with fixture.open(encoding='utf-8', newline='') as source:
+            header, *rows = csv.reader(source)
+        with TemporaryDirectory() as directory:
+            earlier = Path(directory) / '2023-24.csv'
+            mixed = Path(directory) / '2024-25.csv'
+            for path, records in ((earlier, rows[:4]), (mixed, rows[4:])):
+                with path.open('w', encoding='utf-8', newline='') as output:
+                    csv.writer(output).writerows([header, *records])
+            with patch.dict(os.environ, {'NBADB_DATA_DIR': directory, 'GEMINI_API_KEY': 'placeholder-key'}):
+                client = create_app().test_client()
+
+            question = {'question': 'Order players by points within the requested span.'}
+            cases = (
+                ({'season': '2024-25'}, [mixed], ['9002', 'Example, "Quinn"', '1', '20', '20.0']),
+                ({'from_season': '2024-25'}, [mixed], ['9002', 'Example, "Quinn"', '1', '20', '20.0']),
+                ({'to_season': '2023-24'}, [earlier, mixed], ['9001', 'Ada Sample', '3', '60', '20.0']),
+                ({}, [earlier, mixed], ['9001', 'Ada Sample', '3', '60', '20.0']),
+            )
+            for filters, paths, top_row in cases:
+                with self.subTest(filters=filters), patch('nbadb_web.run_engine', wraps=run_engine) as engine, \
+                        patch('nbadb_web.translate', return_value={'intent': 'ranking', 'filters': filters}):
+                    response = client.post('/api/search', json=question)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.get_json()['rows'][0][1:], top_row)
+                    command = engine.call_args.args[0]
+                    self.assertEqual([arg for arg in command if arg.endswith('.csv')], [str(p.resolve()) for p in paths])
+
+            comparison = client.post('/api/search', json={'question': 'Compare Ada vs Quinn in 2024-25'})
+            self.assertEqual(comparison.status_code, 200)
+            self.assertEqual(comparison.get_json()['rows'][1], ['games', '0', '1'])
+            self.assertIn(['pts_per_game', 'N/A', '20.0'], comparison.get_json()['rows'])
 
     def test_common_typed_searches_run_locally_without_gemini(self):
         with patch('nbadb_web.translate') as provider:
@@ -104,6 +139,7 @@ class DemoApiTests(unittest.TestCase):
         self.assertEqual(transport.call_count, 2)
         wait.assert_called_once_with(1)
         self.assertEqual(unavailable.status_code, 503)
+        self.assertRegex(unavailable.headers['Server-Timing'], r'^gemini;dur=\d+\.\d$')
         self.assertIn('Could not reach Gemini', logs.output[0])
         self.assertNotIn('placeholder-key', logs.output[0])
         self.assertNotIn('provider-detail-marker', logs.output[0])
