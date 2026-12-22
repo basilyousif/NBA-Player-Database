@@ -167,10 +167,13 @@ def request_plan(request, *, timeout, retry_delays):
             with urlopen(request, timeout=timeout) as response:
                 return response_plan(json.load(response))
         except HTTPError as error:
-            if error.code != 503 or delay is None or (error.headers and error.headers.get('Retry-After')):
+            if error.code not in {502, 503, 504} or delay is None or (error.headers and error.headers.get('Retry-After')):
                 raise
             error.close()
-            sleep(delay)
+        except (URLError, TimeoutError):
+            if delay is None:
+                raise
+        sleep(delay)
 
 
 def translate(question, catalog, api_key, *, timeout=30, retry_delays=(2, 4)):
