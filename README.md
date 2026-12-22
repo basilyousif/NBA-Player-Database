@@ -2,6 +2,8 @@
 
 NBAdb is a C++17 command-line tool for looking up player records and querying historical game logs. It includes a 30-bucket hash table for the player directory and a separate query engine for regular-season box scores.
 
+[**Try the live NBAdb demo**](https://nbadb-basil.onrender.com/) to search NBA player stats in plain English or run one of the built-in examples.
+
 ## Quickstart
 
 Build with a C++17 compiler and GNU Make. From the repository root on Linux or macOS, run `make`, then run the first query against the bundled synthetic game logs.
