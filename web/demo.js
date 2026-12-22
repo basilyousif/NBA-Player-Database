@@ -19,7 +19,7 @@ const filters = {
   from_date: 'From', to_date: 'Through', team: 'Team', opponent: 'Opponent', venue: 'Venue',
 };
 let activeRequest = 0;
-let freeTextEnabled = false;
+let searchReady = false;
 
 function fieldLabel(key) {
   if (labels[key]) return labels[key];
@@ -157,11 +157,12 @@ async function init() {
   try {
     const demo = await json('/api/demo');
     showCoverage(demo);
-    freeTextEnabled = demo.can_ask;
-    element('question').disabled = !freeTextEnabled;
-    element('submit').disabled = !freeTextEnabled;
-    element('search-hint').textContent = freeTextEnabled ? 'Gemini interprets questions. NBAdb calculates the results.' :
-      'Try a question below. The examples run directly on the stats engine.';
+    searchReady = true;
+    element('question').disabled = false;
+    element('submit').disabled = false;
+    element('search-hint').textContent = demo.can_ask ?
+      'NBAdb handles common questions directly and uses Gemini for others.' :
+      'Try a per-game ranking, a game count, or one of the examples below.';
     for (const example of demo.examples) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -183,7 +184,7 @@ async function init() {
 element('search-form').addEventListener('submit', event => {
   event.preventDefault();
   const question = element('question').value.trim();
-  if (freeTextEnabled && question) search({question}, question);
+  if (searchReady && question) search({question}, question);
 });
 
 init();

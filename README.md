@@ -13,7 +13,7 @@ Search five regular seasons from **2021–22 through 2025–26**. The 2024–25 
 - **Count games** — How many games did Luka Dončić score at least 30 points in 2023–24?
 - **Compare players** — Compare Joel Embiid and Nikola Jokić on points and assists in 2023–24.
 
-Gemini translates typed questions into filters and stats. The Python server validates that query and passes it to the C++ engine, which scans local game logs and computes the results. The built-in examples go straight to C++ using preset queries.
+NBAdb handles common typed questions about per-game rankings and game counts directly. Gemini translates other typed questions into filters and stats. The Python server validates the query, and the C++ engine scans local game logs to compute the results. The built-in examples use preset queries.
 
 ## Quickstart
 

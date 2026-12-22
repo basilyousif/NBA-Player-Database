@@ -1,16 +1,19 @@
 import csv
+import io
+import json
 import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 
 from nbadb_web import TRANSLATIONS_PER_MINUTE, create_app
-from nbadb_query import QueryError
+from nbadb_query import FILTER_OPTIONS, QueryError
 
 
 class DemoApiTests(unittest.TestCase):
@@ -55,14 +58,36 @@ class DemoApiTests(unittest.TestCase):
         self.assertEqual(response.get_json()['rows'][0][2], 'Ada Sample')
         self.assertNotIn('placeholder-key', response.get_data(as_text=True))
 
+    def test_common_typed_searches_run_locally_without_gemini(self):
+        with patch('nbadb_web.translate') as provider:
+            ranking = self.client.post('/api/search', json={
+                'question': 'Which players averaged at least 19.5 points per game in 2023–24?',
+            }).get_json()
+            count = self.client.post('/api/search', json={
+                'question': 'How many home games did Ada have at least 25 points in 2023-2024 season?',
+            }).get_json()
+        provider.assert_not_called()
+        self.assertEqual(ranking['source'], 'local')
+        self.assertEqual(ranking['rows'][0][2:], ['Ada Sample', '3', '60', '20.0'])
+        self.assertEqual(count['source'], 'local')
+        self.assertEqual(count['interpretation']['filters'], {'season': '2023-24', 'venue': 'home'})
+        self.assertEqual(count['rows'][0][-2:], ['2', '2'])
+        extra_filter = self.client.post('/api/search', json={
+            'question': 'How many games did Ada score at least 25 points in 2023-24 against BBB?',
+        })
+        self.assertEqual(extra_filter.status_code, 503)
+
     def test_provider_failures_and_translation_errors_are_distinguished(self):
         with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):
             app = create_app()
         client = app.test_client()
         question = {'question': 'Rank players who averaged 20 PPG.'}
-        with patch('ask_nbadb.urlopen', side_effect=TimeoutError('provider-detail-marker')):
+        with patch('ask_nbadb.urlopen', side_effect=TimeoutError('provider-detail-marker')) as transport, \
+                patch('ask_nbadb.sleep') as wait:
             with self.assertLogs(app.logger, level='WARNING') as logs:
                 unavailable = client.post('/api/search', json=question)
+        self.assertEqual(transport.call_count, 2)
+        wait.assert_called_once_with(1)
         self.assertEqual(unavailable.status_code, 503)
         self.assertIn('Could not reach Gemini', logs.output[0])
         self.assertNotIn('placeholder-key', logs.output[0])
@@ -72,6 +97,24 @@ class DemoApiTests(unittest.TestCase):
         self.assertEqual(rejected.status_code, 422)
         self.assertNotIn('invalid-translation-marker', rejected.get_data(as_text=True))
         self.assertEqual(client.post('/api/search', json={'example': 'rank'}).status_code, 200)
+
+    def test_web_search_recovers_after_gemini_503(self):
+        with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):
+            client = create_app().test_client()
+        error = HTTPError('https://test.invalid', 503, 'unavailable', {}, io.BytesIO())
+        plan = {
+            'intent': 'ranking', 'players': [], 'stats': ['pts'],
+            'filters': dict.fromkeys(FILTER_OPTIONS) | {'season': '2023-24'},
+            'aggregation': 'per-game', 'min_games': None, 'min_value': None, 'limit': 1,
+        }
+        payload = {'candidates': [{'finishReason': 'STOP', 'content': {'parts': [{'text': json.dumps(plan)}]}}]}
+        response = io.BytesIO(json.dumps(payload).encode('utf-8'))
+        with patch('ask_nbadb.urlopen', side_effect=[error, response]) as transport, patch('ask_nbadb.sleep') as wait:
+            result = client.post('/api/search', json={'question': 'Show the scoring leader in 2023-24.'})
+        self.assertEqual(transport.call_count, 2)
+        wait.assert_called_once_with(1)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.get_json()['rows'][0][2], 'Ada Sample')
 
     def test_gemini_limit_keeps_keyless_examples_available(self):
         with patch.dict(os.environ, {'NBADB_DATA_DIR': '', 'GEMINI_API_KEY': 'placeholder-key'}):
@@ -119,6 +162,15 @@ class DemoApiTests(unittest.TestCase):
                 self.assertEqual(first['rows'][0][-2:], ['2', '2'])
                 self.assertEqual(second['interpretation']['filters'], filters)
                 self.assertEqual(second['rows'][0][-2:], ['1', '0'])
+                provider.assert_called_once()
+
+                local_question = 'How many home games did Ada have at least 25 points in 2023-24?'
+                clarification = client.post('/api/search', json={'question': local_question}).get_json()['clarification']
+                local = client.post('/api/choose-player', json={
+                    'token': clarification['token'], 'player_id': 9001,
+                }).get_json()
+                self.assertEqual(local['source'], 'local')
+                self.assertEqual(local['interpretation']['filters'], {'season': '2023-24', 'venue': 'home'})
                 provider.assert_called_once()
 
                 now.return_value = 400

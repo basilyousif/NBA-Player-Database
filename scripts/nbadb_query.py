@@ -31,6 +31,16 @@ MODE_OPTIONS = {
     'threshold_count': {'at_least': '--at-least', 'min_games': '--min-games', 'limit': '--limit'},
     'comparison': {},
 }
+LOCAL_STATS = {'points': 'pts', 'rebounds': 'reb', 'assists': 'ast', 'ppg': 'pts', 'rpg': 'reb', 'apg': 'ast'}
+LOCAL_SEASON = r' in (?:the )?(?P<year>[0-9]{4})\s*[-–—/]\s*(?P<end>[0-9]{4}|[0-9]{2})(?: regular season| season)?\??'
+LOCAL_COUNT = re.compile(
+    r'how many (?:(?P<venue>home|away) )?games did (?P<player>.+?) (?:score|have|record|get) '
+    r'at least (?P<minimum>[0-9]+) (?P<stat>points|rebounds|assists)' + LOCAL_SEASON, re.IGNORECASE,
+)
+LOCAL_RANKING = re.compile(
+    r'(?:who|which players) averaged at least (?P<minimum>[0-9]+(?:\.[0-9]+)?) '
+    r'(?P<stat>ppg|rpg|apg|(?:points|rebounds|assists) per game)' + LOCAL_SEASON, re.IGNORECASE,
+)
 QUERY_PROPERTIES = {
     'players': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Requested names in order, or [] for all players.'},
     'stats': {'type': 'array', 'items': {'type': 'string', 'enum': list(STATS)},
@@ -161,7 +171,7 @@ class Catalog:
             calendar_date(last)
         return cls(names, seasons, scoring)
 
-    def resolve_player(self, name, *, position=0, choice=None):
+    def matching_players(self, name):
         key = name_key(name)
         matches = self.names.get(key, {})
         if not matches and key in {'steph', 'steph curry', 'sga'}:
@@ -170,6 +180,10 @@ class Catalog:
         if not matches and key and ' ' not in key:
             matches = {player_id: label for full, entries in self.names.items() if key in full.split()
                        for player_id, label in entries.items()}
+        return matches
+
+    def resolve_player(self, name, *, position=0, choice=None):
+        matches = self.matching_players(name)
         if not matches:
             raise UnsupportedQuery(f'No imported player matches {name!r}. Try the name shown in the game logs.')
         if choice is not None:
@@ -222,6 +236,30 @@ class Catalog:
             raise UnsupportedQuery(f'The requested dates are outside the imported range ({earliest} to {latest}).')
         if from_date > to_date:
             raise QueryError('The first game date must be on or before the last date.')
+
+
+def local_search_plan(question, catalog):
+    question = ' '.join(question.split())
+    count = LOCAL_COUNT.fullmatch(question)
+    match = count or LOCAL_RANKING.fullmatch(question)
+    if not match:
+        return None
+    year, end = match.group('year', 'end')
+    next_year = int(year) + 1
+    if int(end) != (next_year if len(end) == 4 else next_year % 100):
+        return None
+    filters = {'season': f'{year}-{next_year % 100:02d}'}
+    stats = [LOCAL_STATS[match['stat'].lower().split()[0]]]
+    if count:
+        player = count['player']
+        if not catalog.matching_players(player):
+            return None
+        if count['venue']:
+            filters['venue'] = count['venue'].lower()
+        return {'intent': 'threshold_count', 'players': [player], 'stats': stats,
+                'at_least': int(count['minimum']), 'filters': filters}
+    return {'intent': 'ranking', 'stats': stats, 'aggregation': 'per-game',
+            'min_value': float(match['minimum']), 'filters': filters}
 
 
 def checked_text(value, label):

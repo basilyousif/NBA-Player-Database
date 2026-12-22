@@ -16,13 +16,16 @@ from flask import Flask, jsonify, request, send_from_directory
 from waitress import serve
 
 from ask_nbadb import DIRECT_QUERY_HINT, ENGINE, ROOT, GeminiServiceError, translate
-from nbadb_query import AmbiguousPlayer, Catalog, Clarification, QueryError, UnsupportedQuery, engine_command
+from nbadb_query import (
+    AmbiguousPlayer, Catalog, Clarification, QueryError, UnsupportedQuery, engine_command, local_search_plan,
+)
 
 
 FIXTURE = ROOT / 'tests' / 'fixtures' / 'player-game-logs.csv'
 WEB_ROOT = ROOT / 'web'
 MAX_ROWS = 100
 TRANSLATIONS_PER_MINUTE = 6
+TRANSLATION_TIMEOUT = 14
 CHOICE_TTL = 300
 MAX_PENDING_CHOICES = 128
 SEASON_FILE = re.compile(r'20[0-9]{2}-[0-9]{2}\.csv')
@@ -54,6 +57,7 @@ HISTORICAL_EXAMPLES = (
 class PendingChoice:
     question: str
     plan: dict
+    source: str
     choices: dict[int, int]
     position: int
     candidates: frozenset[int]
@@ -144,7 +148,7 @@ def create_app():
                     if len(pending_choices) < MAX_PENDING_CHOICES and pending_choices[oldest].expires_at > now:
                         break
                     pending_choices.pop(oldest)
-                pending_choices[token] = PendingChoice(question, plan, choices, error.position,
+                pending_choices[token] = PendingChoice(question, plan, source, choices, error.position,
                                                        frozenset(error.matches), now + CHOICE_TTL)
             return jsonify(question=question, clarification={
                 'token': token,
@@ -174,7 +178,7 @@ def create_app():
                 return jsonify(error='These choices expired. Run your search again.'), 410
         if player_id not in choice.candidates:
             return jsonify(error='Choose one of the listed players.'), 422
-        return execute_search(choice.question, choice.plan, 'gemini', {**choice.choices, choice.position: player_id})
+        return execute_search(choice.question, choice.plan, choice.source, {**choice.choices, choice.position: player_id})
 
     @app.post('/api/search')
     def search():
@@ -196,9 +200,11 @@ def create_app():
             if example:
                 _, question, plan = example
                 source = 'example'
+            elif (plan := local_search_plan(question, catalog)) is not None:
+                source = 'local'
             else:
                 if not api_key:
-                    return jsonify(error='Try one of the examples. Free-text search is unavailable.'), 503
+                    return jsonify(error='Try a per-game ranking, a game count, or one of the examples.'), 503
                 if not translation_lock.acquire(blocking=False):
                     return jsonify(error='Another free-text search is running. Try again shortly.'), 429
                 try:
@@ -208,7 +214,7 @@ def create_app():
                     if len(recent_translations) >= TRANSLATIONS_PER_MINUTE:
                         return jsonify(error='Free-text search reached its minute limit. Try again shortly.'), 429
                     recent_translations.append(now)
-                    plan = translate(question, catalog, api_key, retry_delays=())
+                    plan = translate(question, catalog, api_key, timeout=TRANSLATION_TIMEOUT, retry_delays=(1,))
                 except GeminiServiceError as error:
                     app.logger.warning('Gemini service: %s', str(error).removesuffix(f' {DIRECT_QUERY_HINT}'))
                     return jsonify(error='Typed search is temporarily unavailable. The examples still work.'), 503
