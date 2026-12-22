@@ -61,8 +61,8 @@ LOCAL_LOG = re.compile(
     + f'(?:{LOCAL_SEASON})?', re.IGNORECASE,
 )
 LOCAL_COMPARE = re.compile(
-    rf'compare (?P<first>.+?) (?:and|vs\.?|versus) (?P<second>.+?) on '
-    rf'(?P<stats>(?:{COUNT_STAT})(?:(?:, |,? and )(?:{COUNT_STAT}))*)' + LOCAL_SEASON, re.IGNORECASE,
+    rf'compare (?P<first>.+?) (?:and|vs\.?|versus) (?P<second>.+?)(?: averages| on '
+    rf'(?P<stats>(?:{COUNT_STAT})(?:(?:, |,? and )(?:{COUNT_STAT}))*))?' + LOCAL_SEASON, re.IGNORECASE,
 )
 NBA_TEAM_NAMES = (
     ('ATL', 'Atlanta', 'Hawks'), ('BOS', 'Boston', 'Celtics'), ('BKN', 'Brooklyn', 'Nets'),
@@ -312,7 +312,8 @@ def local_search_plan(question, catalog):
         last = parts['last'].casefold()
         plan['last'] = int(last) if last.isdecimal() else LOCAL_NUMBER_WORDS[last]
     elif intent == 'comparison':
-        plan['stats'] = [LOCAL_STATS[stat] for stat in re.split(r',? and |, ', parts['stats'].casefold())]
+        if stats := parts['stats']:
+            plan['stats'] = [LOCAL_STATS[stat] for stat in re.split(r',? and |, ', stats.casefold())]
     else:
         plan['stats'] = [LOCAL_STATS[parts.get('stat', 'points').casefold().split()[0]]]
         if intent == 'threshold_count':
