@@ -1,6 +1,19 @@
 # NBAdb
 
-NBAdb is a C++17 command-line tool for looking up player records and querying historical game logs. It includes a 30-bucket hash table for the player directory and a separate query engine for regular-season box scores.
+Search NBA player stats in plain English with a C++17 engine that calculates results from historical box scores.
+
+**[Try the live demo](https://nbadb-basil.onrender.com/)** · [Run it locally](#quickstart) · [CLI examples](docs/example-queries.md)
+
+## Live demo
+
+Search five regular seasons from **2021–22 through 2025–26**. The 2024–25 snapshot is missing seven games. Pick a built-in example or type a question like these.
+
+- **Rank players** — Who averaged at least 25 points per game in 2023–24?
+- **Find games** — Show Nikola Jokić’s last two games against the Lakers in 2023–24.
+- **Count games** — How many games did Luka Dončić score at least 30 points in 2023–24?
+- **Compare players** — Compare Joel Embiid and Nikola Jokić on points and assists in 2023–24.
+
+Gemini translates typed questions into filters and stats. The Python server validates that query and passes it to the C++ engine, which scans local game logs and computes the results. The built-in examples go straight to C++ using preset queries.
 
 ## Quickstart
 
@@ -23,6 +36,8 @@ The query returns Ada Sample with 60 points across three games, or 20.0 points p
 See [example queries](docs/example-queries.md) for game logs, threshold counts, comparisons, and a ranking across seasons. To answer **Which players averaged at least 25 points per game in 2023–24?**, [prepare the historical CSV](#prepare-historical-files), then run the [2023–24 scoring example](docs/example-queries.md#2023-24-scoring-leaders).
 
 ## Player directory
+
+The original terminal directory uses a 30-bucket hash table to look up player records.
 
 Run `./NBADatabase inputfile.txt` on Linux or macOS, or `.\NBADatabase.exe inputfile.txt` in PowerShell.
 
@@ -143,9 +158,9 @@ python -B tests/check_gemini_live.py --data data/local/2023-24.csv
 
 A successful run ends with `All five live Gemini checks passed.`
 
-## Run the web demo
+## Run the web demo locally
 
-Build NBAdb, install the web dependencies, and start the demo from the repository root.
+Build NBAdb, install the web dependencies, and start the server from the repository root.
 
 ```sh
 python -m pip install -r requirements-web.txt
