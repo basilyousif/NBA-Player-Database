@@ -55,6 +55,26 @@ function showCoverage(demo) {
   element('coverage-note').hidden = !note;
 }
 
+function resultSummary(data) {
+  if (!data.rows.length) return 'No rows match this search.';
+  const plan = data.interpretation;
+  const first = Object.fromEntries(data.columns.map((key, index) => [key, data.rows[0][index]]));
+  if (plan.intent === 'threshold_count' && plan.players?.length === 1) {
+    const stat = stats[plan.stats[0]].toLowerCase();
+    return `${first.player} recorded at least ${plan.at_least} ${stat} in ${first.qualifying_games} of ${first.games} games.`;
+  }
+  if (plan.intent === 'ranking') {
+    const stat = plan.stats[0];
+    const label = stats[stat].toLowerCase();
+    return plan.aggregation === 'total' ? `${first.player} recorded ${first[`total_${stat}`]} ${label} in ${first.games} games.` :
+      `${first.player} averaged ${first[`${stat}_per_game`]} ${label} across ${first.games} games.`;
+  }
+  if (plan.intent === 'game_log' && first.pts !== undefined) {
+    return `Latest matching game · ${first.player} scored ${first.pts} points against ${first.opponent} on ${first.game_date}.`;
+  }
+  return '';
+}
+
 function showResult(data) {
   const plan = data.interpretation;
   const comparison = plan.intent === 'comparison';
@@ -99,7 +119,7 @@ function showResult(data) {
     }
   }
   element('table-scroll').hidden = data.rows.length === 0;
-  element('status').textContent = data.rows.length === 0 ? 'No rows match this search.' : '';
+  element('status').textContent = resultSummary(data);
 }
 
 function showPlayerChoices(data) {
@@ -161,8 +181,8 @@ async function init() {
     element('question').disabled = false;
     element('submit').disabled = false;
     element('search-hint').textContent = demo.can_ask ?
-      'NBAdb handles common questions directly and uses Gemini for others.' :
-      'Try a per-game ranking, a game count, or one of the examples below.';
+      'Try a short query like “Jokić last 2 games vs Lakers in 2023–24.”' :
+      'Try a game log, a ranking, a game count, or a player comparison using the examples below.';
     for (const example of demo.examples) {
       const button = document.createElement('button');
       button.type = 'button';
