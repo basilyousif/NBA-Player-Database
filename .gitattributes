@@ -1,0 +1,4 @@
+# Report the application languages separately from tests and dataset preparation.
+tests/**/*.py -linguist-detectable
+scripts/convert_game_logs.py -linguist-detectable
+scripts/prepare_demo_data.py -linguist-detectable
