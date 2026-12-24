@@ -15,6 +15,31 @@ Search six NBA regular seasons from **2020–21 through 2025–26**. Pick a buil
 
 NBAdb handles common typed rankings, game logs, game counts, and player comparisons directly. Gemini translates other typed questions into filters and stats. The Python server validates the query, and the C++ engine scans local game logs to compute the results. The built-in examples use preset queries.
 
+## System architecture
+
+```mermaid
+flowchart TD
+    Browser["Web demo<br/>Question, example, or player selection"]
+    API["Python / Flask API"]
+    Route{"Can NBAdb build the query locally?"}
+    Gemini["Gemini<br/>Translate the question into a query plan"]
+    Plan["Validate the plan<br/>Resolve player names and select season files"]
+    Engine["C++ query engine<br/>Filter, aggregate, and rank"]
+    Logs[("Historical NBA game logs<br/>Season CSV files")]
+
+    Browser --> API
+    API --> Route
+    Route -->|"Example or supported local format"| Plan
+    Route -->|"Translation needed"| Gemini
+    Gemini -->|"Structured query plan"| Plan
+    Plan -->|"Validated command arguments"| Engine
+    Logs --> Engine
+    Engine -->|"Result rows"| API
+    API -->|"Results or player choices"| Browser
+```
+
+For “How many games did Luka score at least 30 points in 2023–24?”, Flask builds or receives a query plan and resolves the player. If it needs clarification, it keeps the original filters when the visitor selects a player. The C++ engine counts qualifying rows in the selected season.
+
 ## Quickstart
 
 Build with a C++17 compiler and GNU Make. From the repository root on Linux or macOS, run `make`, then run the first query against the bundled synthetic game logs.
